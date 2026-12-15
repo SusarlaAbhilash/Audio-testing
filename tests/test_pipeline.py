@@ -1,0 +1,99 @@
+import json
+import shutil
+
+import pytest
+import soundfile as sf
+from fusion_engine.audio.io import SR, decode_track
+from fusion_engine.jobspec import JobSpec
+from fusion_engine.mkvtools import inspect
+from fusion_engine.pipeline import Pipeline
+from fusion_engine.sync import build_edit_map
+
+pytestmark = pytest.mark.skipif(not shutil.which("mkvmerge"), reason="MKVToolNix not installed")
+
+
+def _decode(test_set, name, tmp_path):
+    info = inspect(test_set / f"movie_{name}.mkv")
+    t = info.audio()[0]
+    return decode_track(info.file, t.stream_index, str(tmp_path / f"{name}.wav"), channels=t.channels,
+                        channel_layout=t.channel_layout)
+
+
+def test_sync_finds_delay_cut_and_pal_speed(test_set, truth, tmp_path):
+    target = _decode(test_set, "hindi", tmp_path)
+    em, _ = build_edit_map(target, _decode(test_set, "tamil", tmp_path), str(tmp_path))
+    assert em.speed_name == "same"
+    assert len(em.segments) == 2
+    codec_delay = 256  # E-AC-3 decoder delay in the target
+    first, second = em.segments
+    assert first.offset == pytest.approx(-truth["hindi"]["delay_s"] * SR - codec_delay, abs=2)
+    assert second.offset - first.offset == pytest.approx(truth["hindi"]["cut_len_s"] * SR, abs=2)
+    cut_target_s = truth["hindi"]["cut_at_s"] + truth["hindi"]["delay_s"]
+    assert second.target_start / SR == pytest.approx(cut_target_s, abs=0.05)
+
+    em2, _ = build_edit_map(target, _decode(test_set, "english", tmp_path), str(tmp_path))
+    assert em2.speed_name == "pal_to_film"
+
+
+def _spec(test_set, tmp_path, **extra):
+    d = {
+        "inputs": [
+            {"file": str(test_set / "movie_hindi.mkv"), "track": 1, "role": "dialogue"},
+            {"file": str(test_set / "movie_tamil.mkv"), "track": 1},
+            {"file": str(test_set / "movie_english.mkv"), "track": 1},
+        ],
+        "output": {"layout": "7.1", "codec": "flac", "output_dir": str(tmp_path / "out"),
+                   "mux_into": str(test_set / "movie_hindi.mkv")},
+    }
+    d.update(extra)
+    return JobSpec.model_validate(d)
+
+
+def test_full_job_without_restoration(test_set, tmp_path):
+    events = []
+    state = Pipeline(_spec(test_set, tmp_path), tmp_path / "job", on_event=events.append).run()
+    assert state["status"] == "done", state["error"]
+    assert state["stages"]["restore"]["status"] == "skipped"  # checkbox off: normal flow only
+    assert state["data"]["qc"]["overall"] in ("pass", "warn")
+    audio = next(o["file"] for o in state["outputs"] if o["kind"] == "audio")
+    assert sf.info(audio).channels == 8
+    mkv = next(o["file"] for o in state["outputs"] if o["kind"] == "mkv")
+    tracks = inspect(mkv).tracks
+    assert tracks[1].channels == 8 and tracks[1].default
+    assert any(e["type"] == "job" for e in events)
+
+
+def test_restoration_preview_makes_ab_files(test_set, tmp_path):
+    spec = _spec(test_set, tmp_path, dialogue_restoration={"enabled": True, "model": "dsp",
+                                                           "preview_seconds": 8, "preview_start": 2})
+    state = Pipeline(spec, tmp_path / "job").run()
+    assert state["status"] == "done", state["error"]
+    kinds = {o["kind"] for o in state["outputs"]}
+    assert {"preview_original", "preview_restored"} <= kinds
+    assert state["stages"]["encode"]["status"] == "skipped"
+
+
+def test_missing_ai_backend_skips_restoration_for_full_film(test_set, tmp_path):
+    pytest.importorskip("fusion_engine")
+    try:
+        import audiosr  # noqa: F401
+        pytest.skip("AudioSR installed")
+    except ImportError:
+        pass
+    spec = _spec(test_set, tmp_path, dialogue_restoration={"enabled": True, "model": "audiosr-speech"})
+    state = Pipeline(spec, tmp_path / "job").run()
+    assert state["status"] == "done"
+    assert state["stages"]["restore"]["status"] == "skipped"
+    assert any("AI restoration skipped" in w for w in state.get("warnings", []))
+
+
+def test_resume_skips_finished_stages(test_set, tmp_path):
+    job = tmp_path / "job"
+    Pipeline(_spec(test_set, tmp_path), job).run()
+    st = json.loads((job / "state.json").read_text())
+    st["stages"]["mux"]["status"] = "waiting"
+    (job / "state.json").write_text(json.dumps(st))
+    seen = []
+    Pipeline(_spec(test_set, tmp_path), job, on_event=seen.append).run()
+    ran = {e["stage"] for e in seen if e["type"] == "stage" and e["status"] == "running"}
+    assert ran == {"mux"}

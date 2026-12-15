@@ -1,0 +1,81 @@
+"""Job specification: everything a fusion job needs, as a typed, validated model."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+Role = Literal["dialogue", "donor", "auto"]
+OutputCodec = Literal["flac", "pcm", "eac3", "ac3", "stems_714"]
+UpmixMode = Literal["reference_guided", "generic"]
+Where = Literal["local", "server", "hybrid"]
+
+
+class InputTrack(BaseModel):
+    file: str
+    track: int = Field(description="Track ID as shown by the inspect step")
+    role: Role = "auto"
+    language: str | None = None
+
+
+class OutputSpec(BaseModel):
+    layout: Literal["2.0", "5.1", "7.1", "7.1.4"] = "7.1"
+    codec: OutputCodec = "flac"
+    bitrate_kbps: int | None = Field(default=None, description="Only for AC-3 / E-AC-3")
+    mux_into: str | None = Field(default=None, description="MKV to add the result to (written to a new file)")
+    output_dir: str | None = None
+    track_name: str | None = None
+    keep_stems: bool = True
+
+
+class UpmixSpec(BaseModel):
+    mode: UpmixMode = "reference_guided"
+    fallback: Literal["generic"] = "generic"
+
+
+class RestorationSpec(BaseModel):
+    """Optional AI dialogue restoration. Off by default: the normal flow runs unchanged."""
+
+    enabled: bool = False
+    model: Literal["dsp", "audiosr-speech", "resemble-enhance"] = "audiosr-speech"
+    strength: float = Field(default=0.5, ge=0.0, le=1.0)
+    above_cutoff_only: bool = True
+    preview_seconds: float | None = Field(default=None, description="Process only this many seconds (preview)")
+    preview_start: float = 0.0
+
+
+class ExecutionSpec(BaseModel):
+    where: Where = "local"
+    profile: Literal["auto", "laptop_cpu", "local_gpu", "server"] = "auto"
+    work_dir: str | None = None
+
+
+class JobSpec(BaseModel):
+    inputs: list[InputTrack]
+    target_language: str | None = None
+    output: OutputSpec = OutputSpec()
+    upmix: UpmixSpec = UpmixSpec()
+    dialogue_restoration: RestorationSpec = RestorationSpec()
+    quality_preset: Literal["fast", "balanced", "best"] = "balanced"
+    execution: ExecutionSpec = ExecutionSpec()
+
+    @field_validator("inputs")
+    @classmethod
+    def _at_least_one(cls, v: list[InputTrack]) -> list[InputTrack]:
+        if not v:
+            raise ValueError("At least one input track is needed")
+        dialogue = [t for t in v if t.role == "dialogue"]
+        if len(dialogue) > 1:
+            raise ValueError("Only one input can have the dialogue role")
+        return v
+
+    def dialogue_input(self) -> InputTrack:
+        for t in self.inputs:
+            if t.role == "dialogue":
+                return t
+        if self.target_language:
+            for t in self.inputs:
+                if t.language and t.language.lower() == self.target_language.lower():
+                    return t
+        return self.inputs[0]
