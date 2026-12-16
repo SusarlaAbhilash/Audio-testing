@@ -42,7 +42,15 @@ def find_tool(name: str) -> str | None:
     candidate = bin_dir / _exe(name)
     if candidate.is_file():
         return str(candidate)
-    return shutil.which(name)
+    found = shutil.which(name)
+    if found:
+        return found
+    if os.name == "nt":  # default install folders, in case they are not on PATH
+        for folder in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", "")):
+            p = Path(folder) / "MKVToolNix" / _exe(name) if folder else None
+            if p and p.is_file():
+                return str(p)
+    return None
 
 
 def require_tool(name: str) -> str:

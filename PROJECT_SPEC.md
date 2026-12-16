@@ -150,7 +150,8 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 │   └── src/pages/               NewJob, Jobs, JobDetail, MediaTools, System
 ├── scripts/
 │   ├── start-local.ps1          Windows: install missing tools with winget, set up, start
-│   ├── start-local.sh           macOS/Linux: check tools, set up, start
+│   ├── start.ps1 / stop.ps1     Windows: start in the background (PID in jobs/server.pid) / stop
+│   ├── start.sh / stop.sh       macOS/Linux: the same
 │   └── make_test_set.py         synthetic multi-language test film with ground truth
 ├── tests/                       pytest suite (24 tests)
 ├── docker/                      Dockerfile.cpu, Dockerfile.gpu, compose.yaml
@@ -175,6 +176,20 @@ The script installs anything missing with winget (`Python.Python.3.12`, `Gyan.FF
 `MoritzBunkus.MKVToolNix`, `OpenJS.NodeJS.LTS`), refreshes PATH (and adds `C:\Program Files\MKVToolNix`),
 creates `.venv`, runs `pip install -r requirements.txt`, builds the web UI if `web/dist` is missing,
 then opens http://127.0.0.1:8765 and runs `fusion serve`. `-SetupOnly` stops after setup.
+
+**Start / stop files.** `Start AUDIO FUSION.bat` and `Stop AUDIO FUSION.bat` (repository root) call
+`scripts\start.ps1` / `scripts\stop.ps1` with `-ExecutionPolicy Bypass`; `scripts/start.sh` / `stop.sh` do the
+same on macOS/Linux. Start: if `GET /api/v1/health` answers, only open the browser. Otherwise run
+`start-local.ps1 -SetupOnly` when `.venv` is missing; `pip install -r requirements.txt` when a `requirements*.txt`
+or `pyproject.toml` is newer than `.venv/.audio-fusion-installed`; `npm ci` when `package-lock.json` is newer than
+`node_modules`, and `npm run build` when anything in `web/src`, `web/index.html` or `web/package.json` is newer
+than `web/dist/index.html`. Then start `fusion serve --port <port>` hidden (stdout → `jobs/server.log`, stderr →
+`jobs/server-error.log`), write its PID to `jobs/server.pid`, wait up to 30 s for health, open the browser.
+Stop: `GET /api/v1/jobs`; if any job is running or queued, list them and ask (skipped with `-Force` /
+`--force`); kill the PID from `jobs/server.pid`, else the process listening on the port, with its child
+processes (`taskkill /T /F` on Windows; SIGTERM to children then the server, SIGKILL after 5 s elsewhere).
+Interrupted jobs are marked `interrupted` on the next start. `tools.find_tool` also looks in
+`%ProgramFiles%\MKVToolNix` on Windows.
 
 Optional extras (each file includes `requirements.txt`):
 - `pip install -r requirements-separate.txt` — neural centre clean-up (`audio-separator[cpu]`, `audioread`,

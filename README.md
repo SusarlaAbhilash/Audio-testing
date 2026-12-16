@@ -34,14 +34,21 @@ file format, API endpoint and screen in enough detail to rebuild the project fro
    winget install MoritzBunkus.MKVToolNix
    ```
    Or put `ffmpeg.exe`, `ffprobe.exe`, `mkvmerge.exe`, `mkvextract.exe` and `mkvpropedit.exe` in a `bin` folder in this repository.
-3. Clone this repository, open PowerShell in it, and run:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\start-local.ps1
-   ```
-   The first run installs everything; the app then opens at http://127.0.0.1:8765.
+3. Clone this repository and double-click **`Start AUDIO FUSION.bat`** in its folder.
+   The first start installs everything (a few minutes); the app then opens at http://127.0.0.1:8765.
 
-The script installs anything missing (Python, FFmpeg, MKVToolNix, Node.js) with winget, then the Python
-requirements, then builds the web app.
+### Starting and stopping (Windows)
+
+| File | What it does |
+|---|---|
+| `Start AUDIO FUSION.bat` | Starts the app in the background (no window to keep open) and opens the browser. If it is already running, just opens the browser. After a `git pull` it reinstalls Python packages and rebuilds the web app when needed. |
+| `Stop AUDIO FUSION.bat` | Stops the app and any FFmpeg it started. If a job is still running it asks first; a stopped job shows as *interrupted* and can be started again. |
+
+Logs are in `jobs\server.log` and `jobs\server-error.log`. Tip: right-click a `.bat` file → *Show more options* →
+*Send to → Desktop (create shortcut)* to start and stop from the desktop.
+
+`scripts\start-local.ps1` is the older all-in-one script: it installs anything missing with winget (Python,
+FFmpeg, MKVToolNix, Node.js), then runs the app in the PowerShell window (close the window to stop).
 
 ## Installing with requirements.txt (any OS)
 
@@ -61,8 +68,11 @@ above. Optional: `requirements-dev.txt` (tests) and `requirements-restore.txt` (
 ```bash
 brew install python ffmpeg mkvtoolnix node            # macOS
 sudo apt install python3-venv ffmpeg mkvtoolnix nodejs npm   # Ubuntu / Debian
-./scripts/start-local.sh
+./scripts/start.sh      # starts in the background, opens the browser; logs in jobs/server.log
+./scripts/stop.sh       # stops it (asks first if a job is running; --force skips the question)
 ```
+
+Both take an optional port (default 8765), e.g. `./scripts/start.sh 9000`.
 
 ## Using the app
 
