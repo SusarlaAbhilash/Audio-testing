@@ -23,9 +23,11 @@ def test_extract_is_bit_exact_and_keeps_metadata(test_set, tmp_path):
     assert out.endswith(".eac3")
     meta = json.loads(open(out + ".fusion.json").read())
     assert meta["language"] == "hin"
-    # Same packets as inside the MKV: decoding both gives identical audio.
-    a = run("ffmpeg", ["-v", "error", "-i", str(test_set / "movie_hindi.mkv"), "-map", "0:a", "-f", "md5", "-"]).stdout
-    b = run("ffmpeg", ["-v", "error", "-i", out, "-f", "md5", "-"]).stdout
+    # Same packets as inside the MKV (hash the compressed stream, not decoded audio: decoders
+    # differ in whether they trim the codec's start delay, which a raw stream does not carry).
+    a = run("ffmpeg", ["-v", "error", "-i", str(test_set / "movie_hindi.mkv"), "-map", "0:a", "-c", "copy",
+                       "-f", "md5", "-"]).stdout
+    b = run("ffmpeg", ["-v", "error", "-i", out, "-c", "copy", "-f", "md5", "-"]).stdout
     assert a == b
 
 

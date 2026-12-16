@@ -25,9 +25,10 @@ def test_sync_finds_delay_cut_and_pal_speed(test_set, truth, tmp_path):
     em, _ = build_edit_map(target, _decode(test_set, "tamil", tmp_path), str(tmp_path))
     assert em.speed_name == "same"
     assert len(em.segments) == 2
-    codec_delay = 256  # E-AC-3 decoder delay in the target
     first, second = em.segments
-    assert first.offset == pytest.approx(-truth["hindi"]["delay_s"] * SR - codec_delay, abs=2)
+    # Older FFmpeg keeps the E-AC-3 decoder's 256-sample start delay; newer versions trim it.
+    true_offset = -truth["hindi"]["delay_s"] * SR
+    assert any(abs(first.offset - (true_offset - d)) <= 2 for d in (0, 256)), first.offset
     assert second.offset - first.offset == pytest.approx(truth["hindi"]["cut_len_s"] * SR, abs=2)
     cut_target_s = truth["hindi"]["cut_at_s"] + truth["hindi"]["delay_s"]
     assert second.target_start / SR == pytest.approx(cut_target_s, abs=0.05)
