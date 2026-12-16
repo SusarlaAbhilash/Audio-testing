@@ -17,7 +17,7 @@ done
 
 [ -d .venv ] || python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip >/dev/null
-.venv/bin/python -m pip install -e .
+.venv/bin/python -m pip install -r requirements.txt
 
 if [ ! -f web/dist/index.html ]; then
   if command -v npm >/dev/null 2>&1; then (cd web && npm install && npm run build)

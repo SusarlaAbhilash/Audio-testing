@@ -9,6 +9,9 @@ and rebuilds the soundtrack from genuine source audio. It does not invent music 
 
 For personal use with files you own.
 
+**Full technical specification:** [PROJECT_SPEC.md](PROJECT_SPEC.md) describes every module, algorithm,
+file format, API endpoint and screen in enough detail to rebuild the project from it.
+
 ## What it does
 
 | Feature | Details |
@@ -36,6 +39,22 @@ For personal use with files you own.
    powershell -ExecutionPolicy Bypass -File scripts\start-local.ps1
    ```
    The first run installs everything; the app then opens at http://127.0.0.1:8765.
+
+The script installs anything missing (Python, FFmpeg, MKVToolNix, Node.js) with winget, then the Python
+requirements, then builds the web app.
+
+## Installing with requirements.txt (any OS)
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate            # Windows   (macOS/Linux: source .venv/bin/activate)
+pip install -r requirements.txt    # all Python libraries + the app itself (the `fusion` command)
+cd web && npm install && npm run build && cd ..
+fusion serve
+```
+
+FFmpeg and MKVToolNix are programs, not Python libraries, so pip cannot install them: install them as shown
+above. Optional: `requirements-dev.txt` (tests) and `requirements-restore.txt` (AI restoration models).
 
 ## Quick start on macOS or Linux
 
@@ -81,7 +100,7 @@ whole films on an NVIDIA GPU or the server. The built-in restoration option runs
 Install AI backends only if you want them:
 
 ```bash
-pip install -e ".[restore-audiosr]"      # or .[restore-resemble]
+pip install -r requirements-restore.txt
 ```
 
 ## Server
@@ -142,7 +161,7 @@ logos. Real Atmos (object) encoding needs Dolby's licensed tools; AUDIO FUSION c
 ## Development
 
 ```bash
-pip install -e ".[dev]"
+pip install -r requirements-dev.txt
 pytest -q                     # builds a synthetic test film and runs everything
 ruff check .
 cd web && npm install && npm run dev    # UI with hot reload; run `fusion serve` alongside

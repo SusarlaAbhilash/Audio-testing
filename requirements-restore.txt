@@ -1,0 +1,12 @@
+# OPTIONAL: AI dialogue restoration models (the "AI dialogue restoration" checkbox).
+# Not needed for the normal flow, and not needed for the built-in restoration option.
+# These pull in PyTorch (several GB). They are slow on a laptop CPU: use them for
+# 60-second previews there, and on an NVIDIA GPU or a server for whole films.
+#
+# For an NVIDIA GPU, install the CUDA build of PyTorch FIRST, for example:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+# then:
+#   pip install -r requirements-restore.txt
+-r requirements.txt
+audiosr==0.0.7
+resemble-enhance

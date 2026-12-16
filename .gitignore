@@ -24,3 +24,5 @@ web/dist/
 bin/
 models/cache/
 .env
+web/*.tsbuildinfo
+*.tsbuildinfo

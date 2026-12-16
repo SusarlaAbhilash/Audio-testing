@@ -1,0 +1,29 @@
+# AUDIO FUSION - Python dependencies.
+#
+#   python -m venv .venv
+#   .venv\Scripts\activate          (Windows)   |   source .venv/bin/activate   (macOS / Linux)
+#   pip install -r requirements.txt
+#
+# This installs every Python library AND the app itself (the `fusion` command).
+#
+# pip cannot install these programs; install them once (or run scripts/start-local.ps1 on
+# Windows, which installs anything missing with winget):
+#   FFmpeg 6 or newer      Windows: winget install Gyan.FFmpeg          macOS: brew install ffmpeg
+#   MKVToolNix             Windows: winget install MoritzBunkus.MKVToolNix  macOS: brew install mkvtoolnix
+#   Node.js 20 or newer    only to build the web UI: cd web && npm install && npm run build
+#
+# Optional extras: requirements-dev.txt (tests and linting), requirements-restore.txt (AI restoration).
+
+numpy>=1.26
+scipy>=1.11
+soundfile>=0.12
+soxr>=0.3
+pyloudnorm>=0.1.1
+pydantic>=2.6
+psutil>=5.9
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+
+# The app itself, installed in editable mode so code changes take effect immediately.
+-e .
