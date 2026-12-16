@@ -33,6 +33,8 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
   const [codec, setCodec] = useState<Codec>("flac");
   const [upmix, setUpmix] = useState<"reference_guided" | "generic">("reference_guided");
   const [muxInto, setMuxInto] = useState(true);
+  const [keepOrig, setKeepOrig] = useState(false);
+  const [kbps, setKbps] = useState(640);
   const [outDir, setOutDir] = useState<string>("");
   const [restore, setRestore] = useState(false);
   const [model, setModel] = useState<JobSpec["dialogue_restoration"]["model"]>("audiosr-speech");
@@ -75,7 +77,7 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
     const spec: JobSpec = {
       inputs: rows.map((r) => ({ file: r.info.file, track: r.track, role: r.dialogue ? "dialogue" : "donor", language: r.language || null })),
       target_language: dialogueRow.language || null,
-      output: { layout, codec, mux_into: muxInto && codec !== "stems_714" ? dialogueRow.info.file : null, output_dir: outDir || null, keep_stems: true },
+      output: { layout, codec, bitrate_kbps: codec === "eac3" || codec === "ac3" ? kbps : null, keep_original_audio: keepOrig, mux_into: muxInto && codec !== "stems_714" ? dialogueRow.info.file : null, output_dir: outDir || null, keep_stems: true },
       upmix: { mode: upmix },
       dialogue_restoration: {
         enabled: restore, model, strength: strength / 100, above_cutoff_only: aboveCut,
@@ -173,6 +175,27 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
                 {allowedCodecs.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
               </select>
             </label>
+            {(codec === "eac3" || codec === "ac3") && (
+              <label className="label">Bitrate
+                <select className="field" value={codec === "ac3" ? Math.min(kbps, 640) : kbps} onChange={(e) => setKbps(Number(e.target.value))}>
+                  {(codec === "ac3" ? [448, 640] : [448, 640, 768, 1024]).map((k) => <option key={k} value={k}>{k} kbps</option>)}
+                </select>
+              </label>
+            )}
+            {(() => {
+              const secs = rows.find((r) => r.dialogue)?.info.duration_s;
+              if (!secs) return null;
+              const ch = { "2.0": 2, "5.1": 6, "7.1": 8, "7.1.4": 12 }[layout];
+              const rate = codec === "flac" ? ch * 420 : codec === "pcm" ? ch * 1152 : codec === "stems_714" ? 12 * 1152 : Math.min(kbps, codec === "ac3" ? 640 : 1024);
+              const gb = (rate * 1000 / 8) * secs / 1e9;
+              return (
+                <div className="text-xs leading-relaxed text-muted">
+                  Expected audio size: about {gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(gb * 1000)} MB`}.
+                  {codec === "flac" && " FLAC is lossless: it stores the decoded, mixed sound exactly, so it is larger than the compressed sources but adds no further loss. It does not add quality the sources didn't have."}
+                  {(codec === "eac3" || codec === "ac3") && " Small, but it is lossy: the mix is compressed once more."}
+                </div>
+              );
+            })()}
             <label className="label">Upmix method
               <select className="field" value={upmix} onChange={(e) => setUpmix(e.target.value as typeof upmix)}>
                 <option value="reference_guided">Reference-guided (placement from your source with this layout)</option>
@@ -183,6 +206,12 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
               <input type="checkbox" className="h-5 w-5 accent-accent" checked={muxInto} disabled={codec === "stems_714"} onChange={(e) => setMuxInto(e.target.checked)} />
               Also add it to a copy of the dialogue film (MKV, video not re-encoded)
             </label>
+            {muxInto && codec !== "stems_714" && (
+              <label className="flex min-h-[44px] items-center gap-3 pl-8 text-sm text-soft">
+                <input type="checkbox" className="h-5 w-5 accent-accent" checked={keepOrig} onChange={(e) => setKeepOrig(e.target.checked)} />
+                Keep the film's original audio tracks too (off: only the new track)
+              </label>
+            )}
             <div className="flex items-end gap-2">
               <label className="label flex-1">Save to (optional)
                 <input className="field" value={outDir} placeholder="Same folder as the dialogue film" onChange={(e) => setOutDir(e.target.value)} />

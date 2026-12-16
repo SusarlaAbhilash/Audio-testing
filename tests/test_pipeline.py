@@ -77,6 +77,8 @@ def test_full_job_without_restoration(test_set, tmp_path):
     mkv = next(o["file"] for o in state["outputs"] if o["kind"] == "mkv")
     tracks = inspect(mkv).tracks
     assert tracks[1].channels == 8 and tracks[1].default
+    # By default the MKV carries only the new audio track, not the film's original audio.
+    assert len([t for t in tracks if t.type == "audio"]) == 1
     assert any(e["type"] == "job" for e in events)
 
 

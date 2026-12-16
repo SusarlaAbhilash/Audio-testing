@@ -416,7 +416,8 @@ class Pipeline:
         name = self.spec.output.track_name or f"{lang.upper()} {self.spec.output.layout} AUDIO FUSION"
         tracks = [MuxTrack(file=target_file, id=t.id) for t in info.tracks if t.type == "video"]
         tracks.append(MuxTrack(file=audio, id=0, language=lang, name=name, default=True))
-        tracks += [MuxTrack(file=target_file, id=t.id, default=False) for t in info.tracks if t.type == "audio"]
+        if self.spec.output.keep_original_audio:
+            tracks += [MuxTrack(file=target_file, id=t.id, default=False) for t in info.tracks if t.type == "audio"]
         tracks += [MuxTrack(file=target_file, id=t.id) for t in info.tracks if t.type == "subtitles"]
         out = str(Path(target_file).with_name(Path(target_file).stem + " - AUDIO FUSION.mkv"))
         res = mux(MuxSpec(output=out, tracks=tracks),

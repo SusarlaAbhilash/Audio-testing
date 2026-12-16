@@ -75,7 +75,7 @@ Intended for personal use with files the user owns. The app never decrypts discs
 | Optional AI dialogue restoration | Checkbox, off by default. Restores high frequencies lost by low-bitrate codecs, only above the detected cut-off, with a strength blend, voice-safety check and a 60 s A/B preview mode. Backends: built-in DSP, AudioSR, Resemble Enhance. |
 | Mix | Dialogue into the centre, loudness matched to the original target track, peak kept below −1 dBFS. |
 | Outputs | FLAC (≤ 8 ch, default), 24-bit PCM WAV/RF64, E-AC-3 or AC-3 (≤ 5.1), or 7.1.4 as 12 mono stems for licensed Atmos encoders. Stems: M&E bed and dialogue. JSON report. |
-| MKV integration | Adds the new track (default flag on) to a **new** copy of the dialogue film; video, subtitles and original audio copied untouched. |
+| MKV integration | Adds the new track (default flag on) to a **new** copy of the dialogue film; video and subtitles copied untouched; the original audio tracks only if `keep_original_audio` is on (off by default). |
 | Media tools | Inspect files, extract tracks bit-exact, combine tracks from several files into a new MKV, per-track delay (negative allowed), drift correction, in-place flag edits. |
 | Quality checks | Channels present, clipping, sync held, loudness, genuine-source coverage. |
 | Source tracking | Per block and per output channel: which source supplied the sound and placement. Timeline in the UI with A/B listening. |
@@ -709,7 +709,7 @@ Stages (key, label, weight for overall progress):
 | mix | Mix and match loudness | 6 | `mix` → `final.wav` (restored dialogue if it exists and restoration is enabled) |
 | encode | Encode | 8 | `encode` into the output folder; plus stems (`ME bed` and `dialogue`, FLAC, or PCM if > 8 channels) in `<base>_stems/` when `keep_stems` |
 | qc | Quality checks | 3 | `check` + write `<base> - report.json` |
-| mux | Mux into MKV | 3 | if `mux_into` (and not stems): new MKV `<film stem> - AUDIO FUSION.mkv` with video tracks, then the new audio (language = target, name `<LANG> <layout> AUDIO FUSION` or `track_name`, default yes), then the original audio tracks (default no), then subtitles |
+| mux | Mux into MKV | 3 | if `mux_into` (and not stems): new MKV `<film stem> - AUDIO FUSION.mkv` with video tracks, then the new audio (language = target, name `<LANG> <layout> AUDIO FUSION` or `track_name`, default yes), then the original audio tracks (default no) only when `output.keep_original_audio` is true, then subtitles |
 
 Source names shown in reports: `"<language or key> (<file name>)"`. Output base name:
 `<output_dir or dialogue film folder>/<dialogue film stem> - <lang> <layout> AUDIO FUSION`.
@@ -767,6 +767,7 @@ the new MKV. The user's original files are never modified.
     "codec": "flac",               // "flac" | "pcm" | "eac3" | "ac3" | "stems_714"  default "flac"
     "bitrate_kbps": null,          // AC-3 / E-AC-3 only
     "mux_into": "D:/Movies/Movie (Hindi).mkv",   // a NEW MKV is written next to it
+    "keep_original_audio": false,                 // true: also copy the film's own audio tracks into it
     "output_dir": null,            // default: folder of the dialogue film
     "track_name": null,
     "keep_stems": true

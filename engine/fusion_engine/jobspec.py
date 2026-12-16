@@ -24,6 +24,7 @@ class OutputSpec(BaseModel):
     codec: OutputCodec = "flac"
     bitrate_kbps: int | None = Field(default=None, description="Only for AC-3 / E-AC-3")
     mux_into: str | None = Field(default=None, description="MKV to add the result to (written to a new file)")
+    keep_original_audio: bool = Field(default=False, description="Also copy the dialogue film's own audio tracks into the MKV")
     output_dir: str | None = None
     track_name: str | None = None
     keep_stems: bool = True

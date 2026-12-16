@@ -23,7 +23,7 @@ export type JobSpec = {
   output: {
     layout: "2.0" | "5.1" | "7.1" | "7.1.4";
     codec: "flac" | "pcm" | "eac3" | "ac3" | "stems_714";
-    bitrate_kbps?: number | null; mux_into?: string | null; output_dir?: string | null; keep_stems?: boolean;
+    bitrate_kbps?: number | null; mux_into?: string | null; keep_original_audio?: boolean; output_dir?: string | null; keep_stems?: boolean;
   };
   upmix: { mode: "reference_guided" | "generic" };
   dialogue_restoration: {

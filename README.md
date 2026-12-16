@@ -84,6 +84,17 @@ sudo apt install python3-venv ffmpeg mkvtoolnix nodejs npm   # Ubuntu / Debian
 Sources released at PAL speed are corrected automatically, both the classic kind (pitch raised) and
 pitch-corrected releases (pitch kept), which are time-stretched back.
 
+### Output size
+
+A 640 kbps E-AC-3 track is compressed (lossy). To mix it, the app decodes it to plain audio; the result is then
+saved in the format you pick. **FLAC** (default) is lossless, so it keeps the mix exactly but needs about
+420 kbps per channel: roughly 1.8 GB for a 1 h 40 min 5.1 film. That size does not mean higher quality than the
+sources; it means no further loss. **E-AC-3 640 kbps** gives about 470 MB for the same film, at the cost of one
+more lossy compression. The New job page shows the expected size before you start.
+
+The MKV contains the video, the new audio track and the subtitles. Tick "Keep the film's original audio tracks
+too" if you also want the original audio in it.
+
 ## Command line
 
 ```bash
