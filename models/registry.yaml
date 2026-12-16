@@ -1,0 +1,29 @@
+# Models AUDIO FUSION can use. None are needed for the normal flow (best-source rebuild
+# and reference-guided upmix are signal processing). Check each licence before any
+# commercial use; personal use is the intended case.
+
+dialogue_restoration:
+  dsp:
+    kind: built-in
+    licence: same as this project
+    note: Harmonic restoration above the codec cut-off. Fast on any CPU.
+  audiosr-speech:
+    kind: optional
+    install: pip install "audio-fusion[restore-audiosr]"
+    source: https://github.com/haoheliu/versatile_audio_super_resolution
+    paper: https://arxiv.org/abs/2309.07314
+    note: Diffusion model, 2-16 kHz input bandwidth to 24 kHz. Slow on CPU; use a GPU for whole films.
+  resemble-enhance:
+    kind: optional
+    install: pip install "audio-fusion[restore-resemble]"
+    source: https://github.com/resemble-ai/resemble-enhance
+    licence: MIT
+    note: Speech denoise and enhancement trained on 44.1 kHz speech.
+
+separation:  # planned (roadmap phase 2): used only where the language versions disagree
+  bandit-banquet:
+    paper: https://arxiv.org/abs/2407.07275
+    note: Cinematic dialogue / music / effects separation, multilingual training (DnR v3).
+  bs-roformer:
+    paper: https://arxiv.org/abs/2309.02612
+    note: Vocals vs instrumental, for songs.

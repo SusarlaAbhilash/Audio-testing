@@ -40,7 +40,10 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
-ignore = ["E501"]
+ignore = ["E501", "B008"]  # B008: FastAPI's File(...) defaults are the intended pattern
+
+[tool.ruff.lint.isort]
+known-first-party = ["fusion_engine", "fusion_api"]
 
 [tool.mypy]
 python_version = "3.11"

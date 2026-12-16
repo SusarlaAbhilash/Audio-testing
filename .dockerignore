@@ -1,0 +1,13 @@
+.git
+.venv
+venv
+**/__pycache__
+web/node_modules
+web/dist
+jobs
+work
+bin
+*.mkv
+*.wav
+*.flac
+.env

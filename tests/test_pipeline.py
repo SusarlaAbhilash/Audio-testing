@@ -3,6 +3,7 @@ import shutil
 
 import pytest
 import soundfile as sf
+
 from fusion_engine.audio.io import SR, decode_track
 from fusion_engine.jobspec import JobSpec
 from fusion_engine.mkvtools import inspect

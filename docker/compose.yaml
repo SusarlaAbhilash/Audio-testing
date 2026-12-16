@@ -1,0 +1,15 @@
+# docker compose -f docker/compose.yaml up -d
+# Put a long random token in a .env file next to this file:  FUSION_API_TOKEN=...
+services:
+  fusion:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.cpu
+    environment:
+      FUSION_API_TOKEN: ${FUSION_API_TOKEN:?Set FUSION_API_TOKEN in .env}
+      FUSION_MAX_UPLOAD_GB: "40"
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

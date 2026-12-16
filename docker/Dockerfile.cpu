@@ -1,0 +1,29 @@
+# AUDIO FUSION server image (CPU). Runs on any Linux server or VPS.
+# Build:  docker build -f docker/Dockerfile.cpu -t audio-fusion:cpu .
+FROM node:22-slim AS web
+WORKDIR /web
+COPY web/package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg mkvtoolnix \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd --create-home --uid 1000 fusion
+WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY engine/ engine/
+COPY api/ api/
+RUN pip install --no-cache-dir .
+COPY --from=web /web/dist /app/web/dist
+
+ENV FUSION_SERVER=1 \
+    FUSION_JOBS_DIR=/data/jobs \
+    FUSION_MEDIA_ROOTS=/data/media \
+    FUSION_WEB_DIR=/app/web/dist
+RUN mkdir -p /data/jobs /data/media && chown -R fusion /data
+USER fusion
+EXPOSE 8765
+# FUSION_API_TOKEN must be provided at run time.
+CMD ["fusion", "serve", "--host", "0.0.0.0", "--port", "8765"]

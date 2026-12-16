@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+
 from fusion_engine.jobspec import JobSpec
 from fusion_engine.layouts import LAYOUTS, normalise_source_channels
 from fusion_engine.mkvtools import drift_from_two_points

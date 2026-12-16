@@ -1,0 +1,21 @@
+{
+  "inputs": [
+    {"file": "D:/Movies/Movie (Hindi).mkv", "track": 1, "role": "dialogue", "language": "hin"},
+    {"file": "D:/Movies/Movie (Tamil).mkv", "track": 1, "role": "donor", "language": "tam"},
+    {"file": "D:/Movies/Movie (English).mkv", "track": 2, "role": "donor", "language": "eng"}
+  ],
+  "output": {
+    "layout": "7.1",
+    "codec": "flac",
+    "mux_into": "D:/Movies/Movie (Hindi).mkv",
+    "keep_stems": true
+  },
+  "upmix": {"mode": "reference_guided"},
+  "dialogue_restoration": {
+    "enabled": false,
+    "model": "audiosr-speech",
+    "strength": 0.5,
+    "above_cutoff_only": true,
+    "preview_seconds": null
+  }
+}

@@ -1,0 +1,149 @@
+# AUDIO FUSION
+
+Rebuild a film's soundtrack from several language versions of the same film:
+**dialogue from the language you choose, sound quality and speaker placement from your best tracks.**
+
+Every dubbed version of a film is built on the same music-and-effects (M&E) recording; only the
+dialogue differs. AUDIO FUSION lines the versions up to within a sample, keeps what they share,
+and rebuilds the soundtrack from genuine source audio. It does not invent music or effects.
+
+For personal use with files you own.
+
+## What it does
+
+| Feature | Details |
+| --- | --- |
+| Automatic sync | Finds delays, PAL speed-up (25 vs 23.976 fps), 24 vs 23.976, and cut or added scenes. Sub-sample accurate. |
+| Best-source rebuild | Music, effects and ambience from the best-quality track; your language's dialogue extracted from its own track. |
+| Reference-guided upmix | 2.0 or 5.1 to 7.1 using a 7.1 version's real speaker placement as the map. Generic upmix only when no reference exists. |
+| Optional AI dialogue restoration | A checkbox, **off by default**. Rebuilds detail lost in low-bitrate dialogue (192 kbps and similar), above the codec's cut-off only, with a 60-second A/B preview. |
+| Outputs | Lossless FLAC 2.0 / 5.1 / 7.1 (default), 24-bit PCM, E-AC-3 or AC-3 up to 5.1, and 7.1.4 as 12 mono stems for licensed Atmos encoders. |
+| Media tools | Inspect files, extract tracks bit for bit, combine any video with any audio into a new MKV, per-track delay (negative too), drift correction. No re-encoding. |
+| Quality checks and source tracking | Sync, clipping, loudness, silent channels, and a timeline showing where every channel's sound came from, with A/B listening. |
+| Local or server | The same engine and web app run on your laptop or on a server (Docker, CPU or NVIDIA GPU). |
+
+## Quick start on Windows
+
+1. Install **Python 3.12** from python.org (tick "Add python.exe to PATH") and **Node.js 20+** from nodejs.org.
+2. Install FFmpeg and MKVToolNix (PowerShell):
+   ```powershell
+   winget install Gyan.FFmpeg
+   winget install MoritzBunkus.MKVToolNix
+   ```
+   Or put `ffmpeg.exe`, `ffprobe.exe`, `mkvmerge.exe`, `mkvextract.exe` and `mkvpropedit.exe` in a `bin` folder in this repository.
+3. Clone this repository, open PowerShell in it, and run:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\start-local.ps1
+   ```
+   The first run installs everything; the app then opens at http://127.0.0.1:8765.
+
+## Quick start on macOS or Linux
+
+```bash
+brew install python ffmpeg mkvtoolnix node            # macOS
+sudo apt install python3-venv ffmpeg mkvtoolnix nodejs npm   # Ubuntu / Debian
+./scripts/start-local.sh
+```
+
+## Using the app
+
+1. **New fusion job:** add every language version of the film (any order). Pick the track whose dialogue you want.
+2. Choose the **output layout** (2.0, 5.1, 7.1, 7.1.4). The speaker map shows which speakers are used and which
+   source gives the placement.
+3. Leave **AI dialogue restoration** unticked for the normal flow. Tick it to restore low-bitrate dialogue; keep
+   "60-second preview first" on to compare before processing the whole film.
+4. **Start fusion.** Watch each stage, then use the source-tracking timeline and the A/B buttons to compare any
+   part of the result with the original and each source.
+5. The result is saved next to your dialogue film: the audio file, the stems (M&E bed and dialogue), a report,
+   and (if ticked) a new MKV with the new track as the default audio. **Your original files are never changed.**
+
+## Command line
+
+```bash
+fusion probe                          # hardware, tools, performance profile
+fusion inspect movie.mkv              # list tracks
+fusion extract movie.mkv -t 1 2 -o out/
+fusion mux spec.json                  # see MuxSpec in engine/fusion_engine/mkvtools/mux.py
+fusion drift 300 120 6900 480         # delay and stretch from two measured offsets
+fusion run examples/job.json          # run a fusion job
+fusion serve                          # web app and API on http://127.0.0.1:8765 (docs at /api/docs)
+```
+
+## Hardware
+
+The main flow is signal processing and runs on an ordinary laptop CPU. On a 2-core test machine a 73-second
+7.1 job took 27 seconds, so a 2-hour film takes roughly 45 minutes there, less on a 4-core i5.
+Plan for **16 GB RAM** (8 GB minimum) and about **100 GB free disk** per film being processed: films are
+decoded to 32-bit float temporarily and processed in blocks, never loaded whole.
+
+AI restoration models (AudioSR, Resemble Enhance) are slow on a CPU: use the preview on a laptop and run
+whole films on an NVIDIA GPU or the server. The built-in restoration option runs fast on any CPU.
+Install AI backends only if you want them:
+
+```bash
+pip install -e ".[restore-audiosr]"      # or .[restore-resemble]
+```
+
+## Server
+
+```bash
+cd docker
+echo "FUSION_API_TOKEN=$(openssl rand -hex 24)" > .env
+docker compose up -d --build                 # CPU image
+# GPU VM:  docker build -f docker/Dockerfile.gpu -t audio-fusion:gpu .. && docker run --gpus all ...
+```
+
+Server mode requires the token (enter it in the app's System page), accepts uploads, and only reads and writes
+inside `/data`. Settings are environment variables, documented in `api/fusion_api/settings.py`.
+
+## How it works
+
+```
+inspect -> decode (48 kHz float) -> score sources -> sync (speed, offsets, edit map)
+        -> best-source rebuild + reference-guided upmix -> [optional AI restoration]
+        -> mix and loudness match -> encode -> quality checks -> MKV mux
+```
+
+- **Sync:** onset envelopes of the dialogue-free channels, speed-ratio search, sliding normalised
+  cross-correlation, cut detection, then GCC-PHAT refinement to a fraction of a sample.
+- **Rebuild:** per time-frequency bin, two versions that agree in level and phase hold no dialogue there, so
+  their shared sound is known exactly. Channels that are the same in every version (usually L, R, surrounds,
+  LFE) are copied untouched from the best source.
+- **Reference-guided upmix:** each channel's share of energy in the reference layout is applied to the
+  better-sounding source.
+- Every stage is checkpointed: a stopped job resumes where it left off.
+
+## Measured on the synthetic test film
+
+`scripts/make_test_set.py` builds a film with known ground truth (7.1 lossless, 5.1 E-AC-3 192 kbps with a delay
+and a cut, 5.1 AC-3 with PAL speed-up). Results against the truth:
+
+| Measure | Result |
+| --- | --- |
+| Sync offset and cut position | Within 1 sample; cut placed within 5 ms |
+| PAL speed-up | Detected and corrected |
+| L, R, surrounds, LFE from the lossless source | 63-84 dB SNR (bit-near copies) |
+| Back surrounds from a 5.1 source, reference-guided vs generic | 6-8 dB vs 0 dB SNR; placement tracking 0.94 vs 0.78 |
+| Centre channel when all three dubs talk at once | About 5 dB SNR: the hardest case, see the roadmap |
+
+## Roadmap
+
+- Neural dialogue / music / effects separation (BandIt / Banquet, RoFormer) for the centre channel where all
+  versions talk at the same moment.
+- Hybrid mode: run only AI restoration on the server and finish locally.
+- Licensed encoder plug-in slot (Dolby Digital Plus 7.1, TrueHD, Atmos). Free encoders stop at 5.1 for E-AC-3.
+
+## Notes on formats and trademarks
+
+AC-3, E-AC-3 and TrueHD are named here only to describe file formats. Dolby, Dolby Atmos and related marks are
+trademarks of Dolby Laboratories; this project is not affiliated with or endorsed by Dolby and uses no Dolby
+logos. Real Atmos (object) encoding needs Dolby's licensed tools; AUDIO FUSION can export 7.1.4 stems for them.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest -q                     # builds a synthetic test film and runs everything
+ruff check .
+cd web && npm install && npm run dev    # UI with hot reload; run `fusion serve` alongside
+```

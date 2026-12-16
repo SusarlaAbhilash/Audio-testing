@@ -1,0 +1,34 @@
+# AUDIO FUSION server image with NVIDIA GPU support (for AI dialogue restoration on whole films).
+# Build:  docker build -f docker/Dockerfile.gpu -t audio-fusion:gpu .
+# Run on a GPU VM:  docker run --gpus all -e FUSION_API_TOKEN=... -p 8765:8765 -v /srv/fusion:/data audio-fusion:gpu
+FROM node:22-slim AS web
+WORKDIR /web
+COPY web/package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3.11 python3.11-venv python3-pip ffmpeg mkvtoolnix libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN python3.11 -m venv /venv
+ENV PATH=/venv/bin:$PATH
+RUN pip install --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+RUN useradd --create-home --uid 1000 fusion
+WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY engine/ engine/
+COPY api/ api/
+# AI restoration backends are optional; AudioSR is installed here because GPU servers are where it is practical.
+RUN pip install --no-cache-dir ".[restore-audiosr]"
+COPY --from=web /web/dist /app/web/dist
+
+ENV FUSION_SERVER=1 \
+    FUSION_JOBS_DIR=/data/jobs \
+    FUSION_MEDIA_ROOTS=/data/media \
+    FUSION_WEB_DIR=/app/web/dist
+RUN mkdir -p /data/jobs /data/media && chown -R fusion /data
+USER fusion
+EXPOSE 8765
+CMD ["fusion", "serve", "--host", "0.0.0.0", "--port", "8765"]

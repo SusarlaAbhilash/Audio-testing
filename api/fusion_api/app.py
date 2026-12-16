@@ -1,0 +1,346 @@
+"""HTTP API (versioned under /api/v1) and the web UI.
+
+Run locally:   fusion serve            -> http://127.0.0.1:8765
+On a server:   FUSION_SERVER=1 FUSION_API_TOKEN=... fusion serve --host 0.0.0.0
+OpenAPI docs:  /api/docs
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import shutil
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from fusion_engine import __version__, hw
+from fusion_engine.audio.io import SR, AudioReader, DecodedTrack
+from fusion_engine.jobspec import JobSpec
+from fusion_engine.mix import _stereo
+from fusion_engine.mkvtools import MuxSpec, drift_from_two_points, inspect, propedit
+from fusion_engine.rebuild import Source, _read_aligned
+from fusion_engine.sync import EditMap
+from fusion_engine.tools import ToolError, tool_versions
+
+from .jobs import JobManager
+from .settings import settings
+
+MEDIA_EXT = {".mkv", ".mka", ".mp4", ".m4a", ".m2ts", ".ts", ".mov", ".ac3", ".eac3", ".thd", ".dts", ".flac",
+             ".wav", ".w64", ".aac", ".opus", ".mp3", ".srt", ".ass", ".sup"}
+
+app = FastAPI(title="AUDIO FUSION", version=__version__, docs_url="/api/docs", openapi_url="/api/openapi.json")
+manager = JobManager(settings.jobs_dir)
+
+
+# ---------------------------------------------------------------- errors and auth
+
+@app.exception_handler(PermissionError)
+async def _perm(_: Request, exc: PermissionError) -> JSONResponse:
+    return JSONResponse({"error": {"code": "forbidden_path", "message": str(exc)}}, status_code=403)
+
+
+@app.exception_handler(FileNotFoundError)
+async def _nf(_: Request, exc: FileNotFoundError) -> JSONResponse:
+    return JSONResponse({"error": {"code": "not_found", "message": f"File not found: {exc}"}}, status_code=404)
+
+
+@app.exception_handler(ToolError)
+async def _tool(_: Request, exc: ToolError) -> JSONResponse:
+    return JSONResponse({"error": {"code": exc.code, "message": str(exc), "detail": exc.stderr[-1500:]}},
+                        status_code=422)
+
+
+def auth(request: Request) -> None:
+    if not settings.token:
+        return
+    header = request.headers.get("authorization", "")
+    token = header.removeprefix("Bearer ").strip() or request.query_params.get("token", "")
+    if token != settings.token:
+        raise HTTPException(401, {"code": "unauthorized", "message": "Sign-in token missing or wrong"})
+
+
+api = Depends(auth)
+
+
+def _job(job_id: str):
+    job = manager.jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, {"code": "job_not_found", "message": f"No job {job_id}"})
+    return job
+
+
+# ---------------------------------------------------------------- system
+
+@app.get("/api/v1/health")
+def health() -> dict:
+    return {"ok": True, "version": __version__}
+
+
+@app.get("/api/v1/system", dependencies=[api])
+def system() -> dict:
+    return {**hw.report(str(settings.jobs_dir)), "tools": tool_versions(), "server": settings.server,
+            "media_roots": [str(r) for r in settings.media_roots], "version": __version__}
+
+
+@app.get("/api/v1/fs/list", dependencies=[api])
+def fs_list(path: str | None = None) -> dict:
+    if not path:
+        return {"path": None, "parent": None,
+                "entries": [{"name": str(r), "path": str(r), "dir": True} for r in settings.media_roots if r.exists()]}
+    p = settings.allowed(path)
+    entries = []
+    try:
+        for child in sorted(p.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower())):
+            if child.name.startswith("."):
+                continue
+            if child.is_dir():
+                entries.append({"name": child.name, "path": str(child), "dir": True})
+            elif child.suffix.lower() in MEDIA_EXT:
+                entries.append({"name": child.name, "path": str(child), "dir": False,
+                                "size": child.stat().st_size})
+    except PermissionError:
+        pass
+    parent = str(p.parent)
+    try:
+        settings.allowed(parent)
+    except PermissionError:
+        parent = None
+    return {"path": str(p), "parent": parent, "entries": entries}
+
+
+@app.post("/api/v1/uploads", dependencies=[api])
+async def upload(file: UploadFile = File(...)) -> dict:
+    if not settings.server:
+        raise HTTPException(400, {"code": "uploads_off", "message": "Uploads are for server mode; pick files directly."})
+    name = Path(file.filename or "upload.bin").name
+    dest = settings.uploads_dir / name
+    limit = settings.max_upload_gb * 1e9
+    written = 0
+    with dest.open("wb") as fh:
+        while chunk := await file.read(8 * 1024 * 1024):
+            written += len(chunk)
+            if written > limit:
+                fh.close()
+                dest.unlink(missing_ok=True)
+                raise HTTPException(413, {"code": "too_large", "message": "File is over the upload limit"})
+            fh.write(chunk)
+    return {"path": str(dest), "size": written}
+
+
+# ---------------------------------------------------------------- media tools
+
+class PathIn(BaseModel):
+    path: str
+
+
+class ExtractIn(BaseModel):
+    path: str
+    track_ids: list[int]
+    out_dir: str | None = None
+
+
+class DriftIn(BaseModel):
+    t1_s: float
+    offset1_ms: float
+    t2_s: float
+    offset2_ms: float
+
+
+class PropeditIn(BaseModel):
+    path: str
+    track_id: int
+    language: str | None = None
+    name: str | None = None
+    default: bool | None = None
+    forced: bool | None = None
+
+
+@app.post("/api/v1/media/inspect", dependencies=[api])
+def media_inspect(body: PathIn) -> dict:
+    return inspect(settings.allowed(body.path)).model_dump()
+
+
+@app.post("/api/v1/media/extract", dependencies=[api])
+def media_extract(body: ExtractIn) -> dict:
+    src = settings.allowed(body.path)
+    out = settings.allowed(body.out_dir) if body.out_dir else src.parent / f"{src.stem} - extracted"
+    job = manager.create("extract", {"path": str(src), "track_ids": body.track_ids, "out_dir": str(out)})
+    return {"job_id": job.id}
+
+
+@app.post("/api/v1/media/mux", dependencies=[api])
+def media_mux(spec: MuxSpec) -> dict:
+    settings.allowed(spec.output)
+    for t in spec.tracks:
+        settings.allowed(t.file)
+    job = manager.create("mux", spec.model_dump())
+    return {"job_id": job.id}
+
+
+@app.post("/api/v1/media/drift", dependencies=[api])
+def media_drift(body: DriftIn) -> dict:
+    d, s = drift_from_two_points(body.t1_s, body.offset1_ms, body.t2_s, body.offset2_ms)
+    return {"delay_ms": round(d, 3), "stretch": s}
+
+
+@app.post("/api/v1/media/propedit", dependencies=[api])
+def media_propedit(body: PropeditIn) -> dict:
+    propedit(settings.allowed(body.path), body.track_id, language=body.language, name=body.name,
+             default=body.default, forced=body.forced)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- jobs
+
+@app.post("/api/v1/jobs", dependencies=[api])
+def create_job(spec: JobSpec) -> dict:
+    for i in spec.inputs:
+        settings.allowed(i.file)
+    if spec.output.mux_into:
+        settings.allowed(spec.output.mux_into)
+    if spec.output.output_dir:
+        settings.allowed(spec.output.output_dir)
+    job = manager.create("fusion", spec.model_dump())
+    return {"job_id": job.id}
+
+
+@app.get("/api/v1/jobs", dependencies=[api])
+def list_jobs() -> list[dict]:
+    return manager.list()
+
+
+@app.get("/api/v1/jobs/{job_id}", dependencies=[api])
+def get_job(job_id: str) -> dict:
+    job = _job(job_id)
+    return {"id": job.id, "kind": job.kind, "payload": job.payload, "state": job.state()}
+
+
+@app.post("/api/v1/jobs/{job_id}/cancel", dependencies=[api])
+def cancel_job(job_id: str) -> dict:
+    _job(job_id).cancel.set()
+    return {"ok": True}
+
+
+@app.post("/api/v1/jobs/{job_id}/resume", dependencies=[api])
+def resume_job(job_id: str) -> dict:
+    job = _job(job_id)
+    if job.kind != "fusion":
+        raise HTTPException(400, {"code": "not_resumable", "message": "Only fusion jobs can be resumed"})
+    manager.resume(job)
+    return {"ok": True}
+
+
+@app.delete("/api/v1/jobs/{job_id}", dependencies=[api])
+def delete_job(job_id: str) -> dict:
+    """Delete a job's working files (never the user's films or finished outputs)."""
+    job = _job(job_id)
+    if job.state().get("status") == "running":
+        raise HTTPException(409, {"code": "running", "message": "Cancel the job first"})
+    shutil.rmtree(job.dir, ignore_errors=True)
+    manager.jobs.pop(job_id, None)
+    return {"ok": True}
+
+
+@app.get("/api/v1/jobs/{job_id}/events", dependencies=[api])
+async def job_events(job_id: str, request: Request) -> StreamingResponse:
+    job = _job(job_id)
+    q: asyncio.Queue = asyncio.Queue()
+    entry = (asyncio.get_running_loop(), q)
+    job.subscribers.append(entry)
+
+    async def stream():
+        try:
+            yield f"data: {json.dumps({'type': 'snapshot', 'state': job.state()})}\n\n"
+            while not await request.is_disconnected():
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=15)
+                    yield f"data: {json.dumps(ev)}\n\n"
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+        finally:
+            job.subscribers.remove(entry)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/v1/jobs/{job_id}/report", dependencies=[api])
+def job_report(job_id: str) -> dict:
+    job = _job(job_id)
+    st = job.state()
+    rb_path = job.dir / "rebuild_report.json"
+    rebuild = json.loads(rb_path.read_text(encoding="utf-8")) if rb_path.exists() else None
+    data = st.get("data", {})
+    tracks = data.get("tracks", [])
+    return {
+        "sources": [{"key": t["key"], "file": t["file"], "language": t.get("language"),
+                     "codec": t["info"]["codec"], "channels": t["info"]["channels"],
+                     "bitrate_kbps": t["info"].get("bitrate_kbps"),
+                     "score": data.get("scores", {}).get(t["key"]),
+                     "is_target": t["key"] == data.get("target")} for t in tracks],
+        "sync": data.get("sync"), "rebuild": rebuild, "mix": data.get("mix"), "qc": data.get("qc"),
+        "restore": data.get("restore"), "warnings": st.get("warnings", []),
+    }
+
+
+@app.get("/api/v1/jobs/{job_id}/clip", dependencies=[api])
+def job_clip(job_id: str, source: str = Query("output"), start: float = 0.0, duration: float = 10.0) -> Response:
+    """A short stereo WAV for A/B listening: 'output', 'original', or a source key (aligned to the target)."""
+    job = _job(job_id)
+    duration = float(np.clip(duration, 0.5, 30.0))
+    s0, n = int(max(0.0, start) * SR), int(duration * SR)
+    data = job.state().get("data", {})
+    if source == "output":
+        track = DecodedTrack.load(str(job.dir / "final.wav"))
+        with AudioReader(track) as r:
+            x = _stereo(r.read(s0, n), r.layout)
+    elif source in ("original", data.get("target")):
+        track = DecodedTrack.load(str(job.dir / f"{data['target']}.wav"))
+        with AudioReader(track) as r:
+            x = _stereo(r.read(s0, n), r.layout)
+    elif source in data.get("sync", {}):
+        m = data["sync"][source]
+        track = DecodedTrack.load(m["aligned"])
+        src = Source(source, track, EditMap.load(m["edit_map"]), 0.0)
+        with AudioReader(track) as r:
+            blk = _read_aligned(r, src, s0, n)
+            if blk is None:
+                raise HTTPException(404, {"code": "not_in_source", "message": "This part is missing in that source"})
+            x = _stereo(blk, r.layout)
+    else:
+        raise HTTPException(400, {"code": "bad_source", "message": f"Unknown source {source}"})
+    peak = float(np.abs(x).max()) or 1.0
+    x = x * min(1.0, 0.95 / peak)
+    buf = io.BytesIO()
+    sf.write(buf, x, SR, format="WAV", subtype="PCM_16")
+    return Response(buf.getvalue(), media_type="audio/wav")
+
+
+@app.get("/api/v1/jobs/{job_id}/file", dependencies=[api])
+def job_file(job_id: str, index: int) -> FileResponse:
+    """Download one of the job's outputs (used in server mode and for previews)."""
+    outputs = _job(job_id).state().get("outputs", [])
+    if not 0 <= index < len(outputs):
+        raise HTTPException(404, {"code": "no_output", "message": "No such output"})
+    path = Path(outputs[index]["file"])
+    return FileResponse(path, filename=path.name)
+
+
+# ---------------------------------------------------------------- web UI
+
+if settings.web_dir.exists():
+    app.mount("/assets", StaticFiles(directory=settings.web_dir / "assets"), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa(full_path: str) -> FileResponse:
+        candidate = settings.web_dir / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(settings.web_dir / "index.html")
