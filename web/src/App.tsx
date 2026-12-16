@@ -37,7 +37,7 @@ export default function App() {
         <div className="mt-auto flex flex-col gap-2 rounded-xl border border-line bg-panel p-3.5">
           <div className="text-xs text-muted">Running on</div>
           <div className="text-sm font-semibold">{sys ? (sys.server ? "Server" : "This computer") : "Connecting…"}{sys ? ` · ${profileName(sys.profile?.name)}` : ""}</div>
-          {hwInfo && <div className="text-xs text-muted">{hwInfo.physical_cores} cores · {hwInfo.ram_gb} GB RAM · {hwInfo.gpu ? "GPU" : "no GPU"}</div>}
+          {hwInfo && <div className="text-xs text-muted">{hwInfo.physical_cores} cores · {hwInfo.ram_gb} GB RAM · {hwInfo.gpu_kind ? "GPU in use" : hwInfo.gpu ? "GPU found, not usable yet" : "no GPU"}</div>}
         </div>
       </nav>
       <main className="min-w-0 flex-[999_1_560px] px-5 py-7 sm:px-10">
