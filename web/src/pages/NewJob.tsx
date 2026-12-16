@@ -222,7 +222,7 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
 
           <section className={`card flex flex-col gap-3.5 ${separate ? "!border-amber-deep" : ""}`}>
             <label className="flex cursor-pointer items-start gap-3.5">
-              <input type="checkbox" className="mt-0.5 h-[22px] w-[22px] accent-amber" checked={separate} onChange={(e) => setSeparate(e.target.checked)} />
+              <input type="checkbox" className="mt-0.5 h-[22px] w-[22px] shrink-0 accent-amber" checked={separate} onChange={(e) => setSeparate(e.target.checked)} />
               <span className="flex flex-col gap-1">
                 <span className="text-[15px] font-semibold">Neural centre clean-up <span className="chip ml-1.5 border-amber-deep text-amber">Optional · AI</span></span>
                 <span className="text-[13px] leading-relaxed text-muted">Helps where the versions' centre channels disagree, for example a different mix or heavy music under the voice. Only those moments use the AI. Off: the normal flow runs unchanged.</span>
@@ -243,7 +243,7 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
 
           <section className={`card flex flex-col gap-3.5 ${restore ? "!border-amber-deep" : ""}`}>
             <label className="flex cursor-pointer items-start gap-3.5">
-              <input type="checkbox" className="mt-0.5 h-[22px] w-[22px] accent-amber" checked={restore} onChange={(e) => setRestore(e.target.checked)} />
+              <input type="checkbox" className="mt-0.5 h-[22px] w-[22px] shrink-0 accent-amber" checked={restore} onChange={(e) => setRestore(e.target.checked)} />
               <span className="flex flex-col gap-1">
                 <span className="text-[15px] font-semibold">AI dialogue restoration <span className="chip ml-1.5 border-amber-deep text-amber">Optional</span></span>
                 <span className="text-[13px] leading-relaxed text-muted">Rebuilds detail lost in low-bitrate dialogue. Off: the normal flow runs unchanged.</span>
