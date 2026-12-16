@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, clipUrl, eventsUrl, fileName, formatTime, JobState, withToken } from "../api";
+import { api, clipUrl, downloadUrl, eventsUrl, fileName, formatTime, JobState, withToken } from "../api";
 import { Bar, Card, Icon, Notice, PageHeader } from "../components/ui";
 import { STATUS } from "./Jobs";
 
@@ -195,6 +195,7 @@ export default function JobDetail() {
                     <span className="chip">{o.kind.replace("_", " ")}</span>
                     <span className="min-w-0 flex-1 break-all">{o.file}</span>
                     {o.kind.startsWith("preview") && <audio controls preload="none" src={withToken(`/api/v1/jobs/${id}/file?index=${i}`)} className="h-9" />}
+                    <a className="btn-ghost !min-h-[36px]" href={downloadUrl(id!, i)} download={fileName(o.file)}><Icon name="down" size={16} />Download</a>
                   </li>
                 ))}
               </ul>

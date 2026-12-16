@@ -11,6 +11,7 @@ import asyncio
 import io
 import json
 import shutil
+import uuid
 from pathlib import Path
 
 import numpy as np
@@ -24,8 +25,9 @@ from fusion_engine import __version__, hw
 from fusion_engine.audio.io import SR, AudioReader, DecodedTrack
 from fusion_engine.jobspec import JobSpec
 from fusion_engine.mix import _stereo
-from fusion_engine.mkvtools import MuxSpec, drift_from_two_points, inspect, propedit
+from fusion_engine.mkvtools import MuxSpec, auto_sync, drift_from_two_points, inspect, preview, propedit
 from fusion_engine.rebuild import Source, _read_aligned
+from fusion_engine.restore import RestoreUnavailable
 from fusion_engine.sync import EditMap
 from fusion_engine.tools import ToolError, tool_versions
 
@@ -49,6 +51,11 @@ async def _perm(_: Request, exc: PermissionError) -> JSONResponse:
 @app.exception_handler(FileNotFoundError)
 async def _nf(_: Request, exc: FileNotFoundError) -> JSONResponse:
     return JSONResponse({"error": {"code": "not_found", "message": f"File not found: {exc}"}}, status_code=404)
+
+
+@app.exception_handler(RestoreUnavailable)
+async def _restore_unavailable(request: Request, exc: RestoreUnavailable) -> JSONResponse:
+    return JSONResponse({"error": {"code": "restore_unavailable", "message": str(exc)}}, status_code=422)
 
 
 @app.exception_handler(ToolError)
@@ -121,6 +128,8 @@ async def upload(file: UploadFile = File(...)) -> dict:
         raise HTTPException(400, {"code": "uploads_off", "message": "Uploads are for server mode; pick files directly."})
     name = Path(file.filename or "upload.bin").name
     dest = settings.uploads_dir / name
+    if dest.exists():  # never overwrite an earlier upload (two films with the same name, or hybrid stems)
+        dest = settings.uploads_dir / f"{Path(name).stem}-{uuid.uuid4().hex[:8]}{Path(name).suffix}"
     limit = settings.max_upload_gb * 1e9
     written = 0
     with dest.open("wb") as fh:
@@ -160,6 +169,104 @@ class PropeditIn(BaseModel):
     name: str | None = None
     default: bool | None = None
     forced: bool | None = None
+
+
+class TrackRef(BaseModel):
+    file: str
+    id: int
+
+
+class AutoSyncIn(BaseModel):
+    reference: TrackRef
+    track: TrackRef
+    seconds: float = 600.0
+
+
+class PreviewIn(BaseModel):
+    video: TrackRef
+    audio: TrackRef
+    start_s: float = 60.0
+    duration_s: float = 10.0
+    delay_ms: float = 0.0
+
+
+@app.post("/api/v1/media/autosync", dependencies=[api])
+def media_autosync(body: AutoSyncIn) -> dict:
+    """Measure the delay a track needs to line up with a reference track (first 10 minutes)."""
+    ref, trk = settings.allowed(body.reference.file), settings.allowed(body.track.file)
+    seconds = float(min(max(body.seconds, 20.0), 1800.0))
+    return auto_sync(str(ref), body.reference.id, str(trk), body.track.id, seconds=seconds,
+                     work_dir=str(settings.jobs_dir))
+
+
+@app.post("/api/v1/media/preview", dependencies=[api])
+def media_preview(body: PreviewIn) -> FileResponse:
+    """A short MP4 (H.264 + stereo AAC) of a video track with an audio track at a delay."""
+    import time
+    import uuid
+
+    folder = settings.jobs_dir / "previews"
+    folder.mkdir(exist_ok=True)
+    for old in folder.glob("*.mp4"):  # keep the folder small
+        if time.time() - old.stat().st_mtime > 3600:
+            old.unlink(missing_ok=True)
+    out = folder / f"{uuid.uuid4().hex}.mp4"
+    preview(str(settings.allowed(body.video.file)), body.video.id, str(settings.allowed(body.audio.file)),
+            body.audio.id, str(out), start_s=max(0.0, body.start_s),
+            duration_s=float(min(max(body.duration_s, 2.0), 30.0)), delay_ms=body.delay_ms)
+    return FileResponse(out, media_type="video/mp4")
+
+
+class RemoteRestoreIn(BaseModel):
+    path: str
+    model: str = "audiosr-speech"
+    strength: float = 0.5
+    above_cutoff_only: bool = True
+
+
+@app.post("/api/v1/remote/restore", dependencies=[api])
+def remote_restore(body: RemoteRestoreIn) -> dict:
+    """Hybrid mode, server side: restore a dialogue stem uploaded by a laptop."""
+    from fusion_engine.restore.core import ensure_backend
+
+    ensure_backend(body.model)  # fail now, not after queueing, if the model is not installed here
+    job = manager.create("restore", {**body.model_dump(), "path": str(settings.allowed(body.path))})
+    return {"job_id": job.id}
+
+
+class RemoteSettingsIn(BaseModel):
+    url: str
+    token: str = ""
+
+
+@app.get("/api/v1/settings/remote", dependencies=[api])
+def get_remote_settings() -> dict:
+    from fusion_engine.remote import load_config
+
+    cfg = load_config(settings.jobs_dir)
+    return {"configured": bool(cfg), "url": cfg["url"] if cfg else None}
+
+
+@app.put("/api/v1/settings/remote", dependencies=[api])
+def put_remote_settings(body: RemoteSettingsIn) -> dict:
+    """Save the server used for hybrid mode, after checking it answers. The token is never sent back."""
+    from fusion_engine.remote import RemoteClient, RemoteError
+
+    if settings.server:
+        raise HTTPException(400, {"code": "server_mode", "message": "Hybrid settings belong on the laptop, not the server"})
+    url = body.url.strip().rstrip("/")
+    if url:
+        try:
+            info = RemoteClient(url, body.token, timeout=15).request("GET", "/api/v1/system")
+        except RemoteError as exc:
+            raise HTTPException(400, {"code": exc.code, "message": str(exc)}) from exc
+    path = settings.jobs_dir / "remote.json"
+    if not url:
+        path.unlink(missing_ok=True)
+        return {"configured": False}
+    path.write_text(json.dumps({"url": url, "token": body.token}), encoding="utf-8")
+    return {"configured": True, "url": url, "server_profile": info.get("profile", {}).get("name"),
+            "server_gpu": info.get("hardware", {}).get("gpu")}
 
 
 @app.post("/api/v1/media/inspect", dependencies=[api])

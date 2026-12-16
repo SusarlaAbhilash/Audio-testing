@@ -45,6 +45,13 @@ class RestorationSpec(BaseModel):
     preview_start: float = 0.0
 
 
+class SeparationSpec(BaseModel):
+    """Optional neural centre clean-up. Off by default: the normal flow runs unchanged."""
+
+    enabled: bool = False
+    model: Literal["mdx-voc-ft", "bs-roformer"] = "mdx-voc-ft"
+
+
 class ExecutionSpec(BaseModel):
     where: Where = "local"
     profile: Literal["auto", "laptop_cpu", "local_gpu", "server"] = "auto"
@@ -57,6 +64,7 @@ class JobSpec(BaseModel):
     output: OutputSpec = OutputSpec()
     upmix: UpmixSpec = UpmixSpec()
     dialogue_restoration: RestorationSpec = RestorationSpec()
+    separation: SeparationSpec = SeparationSpec()
     quality_preset: Literal["fast", "balanced", "best"] = "balanced"
     execution: ExecutionSpec = ExecutionSpec()
 

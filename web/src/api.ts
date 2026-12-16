@@ -30,6 +30,7 @@ export type JobSpec = {
     enabled: boolean; model: "dsp" | "audiosr-speech" | "resemble-enhance"; strength: number;
     above_cutoff_only: boolean; preview_seconds?: number | null; preview_start?: number;
   };
+  separation: { enabled: boolean; model: "mdx-voc-ft" | "bs-roformer" };
   quality_preset: "fast" | "balanced" | "best";
   execution: { where: "local" | "server" | "hybrid"; profile: "auto" };
 };
@@ -72,6 +73,21 @@ export const api = {
   extract: (path: string, track_ids: number[], out_dir?: string) => call<{ job_id: string }>("POST", "/media/extract", { path, track_ids, out_dir }),
   mux: (spec: { output: string; tracks: MuxTrack[]; title?: string | null }) => call<{ job_id: string }>("POST", "/media/mux", spec),
   drift: (t1_s: number, offset1_ms: number, t2_s: number, offset2_ms: number) => call<{ delay_ms: number; stretch: number }>("POST", "/media/drift", { t1_s, offset1_ms, t2_s, offset2_ms }),
+  autoSync: (reference: { file: string; id: number }, track: { file: string; id: number }) =>
+    call<{ delay_ms: number; confidence: number; speed: string; speed_fix: string; segments: number; note: string | null }>("POST", "/media/autosync", { reference, track }),
+  preview: async (body: { video: { file: string; id: number }; audio: { file: string; id: number }; start_s: number; duration_s: number; delay_ms: number }): Promise<string> => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const t = token();
+    if (t) headers["Authorization"] = `Bearer ${t}`;
+    const res = await fetch("/api/v1/media/preview", { method: "POST", headers, body: JSON.stringify(body) });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new ApiError(data?.error?.code ?? String(res.status), data?.error?.message ?? res.statusText, data?.error?.detail);
+    }
+    return URL.createObjectURL(await res.blob());
+  },
+  remoteSettings: () => call<{ configured: boolean; url: string | null }>("GET", "/settings/remote"),
+  saveRemote: (url: string, token: string) => call<{ configured: boolean; url?: string; server_profile?: string; server_gpu?: string | null }>("PUT", "/settings/remote", { url, token }),
   createJob: (spec: JobSpec) => call<{ job_id: string }>("POST", "/jobs", spec),
   jobs: () => call<JobSummary[]>("GET", "/jobs"),
   job: (id: string) => call<{ id: string; kind: string; payload: any; state: JobState }>("GET", `/jobs/${id}`),
@@ -80,6 +96,31 @@ export const api = {
   remove: (id: string) => call("DELETE", `/jobs/${id}`),
   report: (id: string) => call<Record<string, any>>("GET", `/jobs/${id}/report`),
 };
+
+/** Upload a file to the server (server mode) with progress. Resolves to its path on the server. */
+export function upload(file: File, onProgress: (pct: number) => void): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/v1/uploads");
+    const t = token();
+    if (t) xhr.setRequestHeader("Authorization", `Bearer ${t}`);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress((e.loaded / e.total) * 100); };
+    xhr.onload = () => {
+      let data: any = null;
+      try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data.path);
+      else reject(new ApiError(data?.error?.code ?? String(xhr.status), data?.error?.message ?? data?.detail?.message ?? xhr.statusText));
+    };
+    xhr.onerror = () => reject(new ApiError("network", "Upload failed: the connection was interrupted"));
+    const form = new FormData();
+    form.append("file", file);
+    xhr.send(form);
+  });
+}
+
+export function downloadUrl(jobId: string, index: number): string {
+  return withToken(`/api/v1/jobs/${jobId}/file?index=${index}`);
+}
 
 export function withToken(url: string): string {
   const t = token();

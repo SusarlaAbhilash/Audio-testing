@@ -43,6 +43,8 @@ class Source:
     edit_map: EditMap | None  # None for the target itself
     score: float
     is_target: bool = False
+    # False for time-stretched sources: their level is usable, their waveform phase is not.
+    phase_ok: bool = True
 
 
 @dataclass
@@ -54,6 +56,7 @@ class BlockRecord:
     method: str  # "rebuild" | "fallback"
     sources: list[str]
     channels: dict[str, list[str]] = field(default_factory=dict)  # output channel -> sources used
+    separated: bool = False  # neural separation was used for the centre in this block
 
 
 # ---------------------------------------------------------------- channel maths
@@ -312,6 +315,13 @@ def calibrate_gains(target: Source, sources: list[Source], domain: Layout, base:
 
 
 SHARED_CORR = 0.9  # channels this similar across versions carry no differing dialogue: copy, don't mask
+SEP_NEED = 0.25  # share of centre energy where no two versions agree, above which neural separation runs
+
+
+def _disagreement(X: np.ndarray, agree: np.ndarray) -> float:
+    """Energy-weighted share of a signal where no two versions agree (0 = all agree)."""
+    w = np.abs(X) ** 2
+    return float(((1.0 - agree) * w).sum() / (w.sum() + EPS))
 
 
 def _read_aligned(reader: AudioReader, src: Source, start: int, n: int, *, frac_out: list | None = None
@@ -356,8 +366,13 @@ def rebuild(
     margin_seconds: float = 0.5,
     on_progress: Callable[[float, str], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    separator=None,
 ) -> dict:
-    """Run the rebuild. Writes bed.wav (output layout) and dialogue.wav (mono). Returns a report."""
+    """Run the rebuild. Writes bed.wav (output layout) and dialogue.wav (mono). Returns a report.
+
+    `separator` (optional, see separate/): neural voice/rest separation used for the centre
+    channel only in blocks where the language versions disagree.
+    """
     wd = Path(work_dir)
     all_src = [target, *donors]
     t_layout = LAYOUTS[target.track.layout]
@@ -412,7 +427,7 @@ def rebuild(
                 avail = [s for s in all_src if s.name in data]
                 bed_blk, dia_blk, rec = _process_block(
                     data, fracs, avail, target, quality, placement, t_layout, out_layout,
-                    gains_t, gains_q, gains_p, q_to_t_c, n, corrs_q, corrs_p,
+                    gains_t, gains_q, gains_p, q_to_t_c, n, corrs_q, corrs_p, separator,
                 )
                 core = slice(margin, margin + (b1 - b0))
                 bed_w.write(bed_blk[core])
@@ -436,13 +451,14 @@ def rebuild(
         "channel_similarity_to_quality": corrs_q,
         "blocks": [asdict(r) for r in records],
         "fallback_seconds": round(sum(r.end_s - r.start_s for r in records if r.method == "fallback"), 2),
+        "separated_seconds": round(sum(r.end_s - r.start_s for r in records if r.separated), 2),
     }
     (wd / "rebuild_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
 
 
 def _process_block(data, fracs, avail, target, quality, placement, t_layout, out_layout,
-                   gains_t, gains_q, gains_p, q_to_t_c, n, corrs_q=None, corrs_p=None):
+                   gains_t, gains_q, gains_p, q_to_t_c, n, corrs_q=None, corrs_p=None, separator=None):
     zeros_bed = np.zeros((n, out_layout.count), np.float32)
     donors_here = [s for s in avail if not s.is_target]
     if target.name not in data:
@@ -468,17 +484,42 @@ def _process_block(data, fracs, avail, target, quality, placement, t_layout, out
     def own(s: Source, layout: Layout, ch: str) -> np.ndarray:
         return _frac_shift(_stft(data[s.name][:, layout.index(ch)]), fracs.get(s.name, 0.0))
 
+    split_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    separated = False
+
+    def split_centre(s: Source) -> tuple[np.ndarray, np.ndarray]:
+        """Neural (voice, rest) STFTs of a source's centre channel, aligned like `own`."""
+        if s.name not in split_cache:
+            layout = LAYOUTS[s.track.layout]
+            voice, rest = separator.split(data[s.name][:, layout.index("C")])
+            f = fracs.get(s.name, 0.0)
+            split_cache[s.name] = (_frac_shift(_stft(voice), f), _frac_shift(_stft(rest), f))
+        return split_cache[s.name]
+
+    coherent = [s for s in donors_here if s.phase_ok] or donors_here
     for ch in dia_chans:
         T = _stft(data[target.name][:, t_layout.index(ch)])
-        others = [o for o in (spec(s, t_layout, ch, gains_t) for s in donors_here) if o is not None]
+        others = [o for o in (spec(s, t_layout, ch, gains_t) for s in coherent) if o is not None]
         if not others:
             continue
         m_c, agree, est = shared_estimate(T, others, complex_out=True)
         # Where two versions agree exactly, the shared sound is known with its phase:
-        # subtract it. Elsewhere use a Wiener-style mask from the magnitude estimate.
+        # subtract it. Elsewhere use a Wiener-style mask from the magnitude estimate,
+        # or the neural voice estimate when every version talks at once.
         est = np.minimum(est, np.abs(T))
         d_mask = np.sqrt(np.clip(1.0 - est ** 2 / (np.abs(T) ** 2 + EPS), 0.0, 1.0))
-        D = agree * (T - m_c) + (1.0 - agree) * (d_mask * T)
+        if separator is not None and ch == "C" and _disagreement(T, agree) > SEP_NEED:
+            # Second opinion on how much music-and-effects sits in the target's centre. Where all
+            # versions talk at once the cross-version estimate is too high (it still holds other
+            # dialogue) and removes target speech; the neural "rest" is accepted only where it is
+            # LOWER. A model that misses speech returns a high "rest" and so changes nothing.
+            _, rest_t = split_centre(target)
+            me_est = np.minimum(est, np.abs(rest_t))
+            d_mask_nn = np.sqrt(np.clip(1.0 - me_est ** 2 / (np.abs(T) ** 2 + EPS), 0.0, 1.0))
+            D = agree * (T - m_c) + (1.0 - agree) * (d_mask_nn * T)
+            separated = True
+        else:
+            D = agree * (T - m_c) + (1.0 - agree) * (d_mask * T)
         d = _istft(D, n)
         dia += d * (1.0 if ch == "C" else 0.7071)
     dia = dia / max(q_to_t_c, 1e-3)  # into the quality source's level
@@ -490,12 +531,24 @@ def _process_block(data, fracs, avail, target, quality, placement, t_layout, out
     used: dict[str, list[str]] = {}
     for ch in q_layout.channels:
         Q = own(q, q_layout, ch)
-        others_src = [s for s in avail if s is not q]
+        others_src = [s for s in avail if s is not q and s.phase_ok] or [s for s in avail if s is not q]
         specs = [(s, spec(s, q_layout, ch, gains_q if q is quality else {})) for s in others_src]
         specs = [(s, o) for s, o in specs if o is not None]
         same = all((corrs_q or {}).get(s.name, {}).get(ch, 0.0) >= SHARED_CORR for s, _ in specs)
         if ch == "LFE" or not specs or (same and q is quality):
             q_bed[ch] = Q
+        elif separator is not None and ch == "C":
+            _, agree_q, est_q = shared_estimate(Q, [o for _, o in specs], complex_out=True)
+            masked = shared_mask(Q, [o for _, o in specs]) * Q
+            if _disagreement(Q, agree_q) > SEP_NEED:
+                _, rest = split_centre(q)
+                # Safety: the neural estimate may only remove more, never add: cap its level at
+                # the cross-version estimate and keep the quality source's own phase.
+                mag = np.minimum(np.abs(rest), np.minimum(est_q, np.abs(Q)))
+                q_bed[ch] = agree_q * masked + (1.0 - agree_q) * (mag * Q / (np.abs(Q) + EPS))
+                separated = True
+            else:
+                q_bed[ch] = masked
         else:
             q_bed[ch] = shared_mask(Q, [o for _, o in specs]) * Q
         used[ch] = [q.name] + [s.name for s, _ in specs]
@@ -522,5 +575,6 @@ def _process_block(data, fracs, avail, target, quality, placement, t_layout, out
 
     bed = np.stack([_istft(bed_spec[c], n) for c in out_layout.channels], axis=1)
     rec = BlockRecord(0, 0, q.name, method_p, "rebuild", [s.name for s in avail],
-                      {c: used.get(c, [q.name]) + ([method_p] if method_p else []) for c in out_layout.channels})
+                      {c: used.get(c, [q.name]) + ([method_p] if method_p else []) for c in out_layout.channels},
+                      separated)
     return bed, dia.astype(np.float32), rec

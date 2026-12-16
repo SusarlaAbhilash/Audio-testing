@@ -6,6 +6,7 @@ three versions that differ the way real releases do:
   hindi    5.1, E-AC-3 192 kbps, starts 250 ms late,       (target dialogue, low bitrate)
            with 2.5 s cut out about halfway
   english  5.1, AC-3 448 kbps, PAL speed-up (4.1% faster)  (extra donor)
+  german   5.1, AC-3 448 kbps, PAL speed-up WITHOUT pitch change (pitch-corrected release)
 Each version is an MKV with a small video track, like a real film file.
 
 Usage: python scripts/make_test_set.py OUT_DIR [--seconds 75]
@@ -154,11 +155,22 @@ def main() -> None:
     encode(out / "_eng.wav", out / "movie_english.mkv",
            ["-c:a", "ac3", "-b:a", "448k", "-metadata:s:a:0", "language=eng"], "5.1(side)")
 
+    # German: 5.1, sped up 4.1% with the pitch kept (time-stretched), AC-3 448 kbps.
+    ger = to_51(bed)
+    ger[:, 2] += dialogue(n, 4)
+    sf.write(out / "_ger_src.wav", ger.astype(np.float32), SR, subtype="FLOAT")
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(out / "_ger_src.wav"),
+                    "-af", f"rubberband=tempo={25.0 / (24000 / 1001):.9f}", "-c:a", "pcm_f32le",
+                    str(out / "_ger.wav")], check=True)
+    encode(out / "_ger.wav", out / "movie_german.mkv",
+           ["-c:a", "ac3", "-b:a", "448k", "-metadata:s:a:0", "language=ger"], "5.1(side)")
+
     for f in out.glob("_*.wav"):
         f.unlink()
     truth = {
         "hindi": {"delay_s": 0.25, "cut_at_s": cut_at, "cut_len_s": 2.5},
-        "english": {"speed_ratio_to_undo": 25.0 / (24000 / 1001)},
+        "english": {"speed_ratio_to_undo": 25.0 / (24000 / 1001), "pitch": "raised"},
+        "german": {"speed_ratio_to_undo": 25.0 / (24000 / 1001), "pitch": "kept"},
         "seconds": a.seconds,
     }
     (out / "truth.json").write_text(json.dumps(truth, indent=2))

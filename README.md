@@ -70,11 +70,19 @@ sudo apt install python3-venv ffmpeg mkvtoolnix nodejs npm   # Ubuntu / Debian
 2. Choose the **output layout** (2.0, 5.1, 7.1, 7.1.4). The speaker map shows which speakers are used and which
    source gives the placement.
 3. Leave **AI dialogue restoration** unticked for the normal flow. Tick it to restore low-bitrate dialogue; keep
-   "60-second preview first" on to compare before processing the whole film.
+   "60-second preview first" on to compare before processing the whole film. Choose **Server (hybrid)** to run
+   only the AI part on your server (see below).
+   **Neural centre clean-up** (also off by default) helps where the versions' centre channels disagree. It needs
+   `pip install -r requirements-separate.txt` and is slow on a laptop CPU, so try it on a short clip first.
 4. **Start fusion.** Watch each stage, then use the source-tracking timeline and the A/B buttons to compare any
    part of the result with the original and each source.
 5. The result is saved next to your dialogue film: the audio file, the stems (M&E bed and dialogue), a report,
    and (if ticked) a new MKV with the new track as the default audio. **Your original files are never changed.**
+6. **Media tools → Combine:** "Auto-sync delay" measures each audio track's delay against the film's own audio;
+   "Preview 10 s" plays a short clip of the video with the chosen audio and delay before you create the MKV.
+
+Sources released at PAL speed are corrected automatically, both the classic kind (pitch raised) and
+pitch-corrected releases (pitch kept), which are time-stretched back.
 
 ## Command line
 
@@ -114,6 +122,12 @@ docker compose up -d --build                 # CPU image
 
 Server mode requires the token (enter it in the app's System page), accepts uploads, and only reads and writes
 inside `/data`. Settings are environment variables, documented in `api/fusion_api/settings.py`.
+On a server the New job and Media tools pages show **Upload** buttons, and every output has a **Download** button.
+
+**Hybrid mode** (laptop does the work, server does only the AI restoration): run the server as above, then on
+the laptop open **System → Hybrid mode server**, enter its address and token, and press *Test and save*. In a
+job, tick AI dialogue restoration and pick *Server (hybrid)*. Only the dialogue stem (a mono FLAC, roughly
+100–300 MB for a film) is uploaded. If the server can't be reached, the film still finishes without restoration.
 
 ## How it works
 
@@ -147,9 +161,6 @@ and a cut, 5.1 AC-3 with PAL speed-up). Results against the truth:
 
 ## Roadmap
 
-- Neural dialogue / music / effects separation (BandIt / Banquet, RoFormer) for the centre channel where all
-  versions talk at the same moment.
-- Hybrid mode: run only AI restoration on the server and finish locally.
 - Licensed encoder plug-in slot (Dolby Digital Plus 7.1, TrueHD, Atmos). Free encoders stop at 5.1 for E-AC-3.
 
 ## Notes on formats and trademarks

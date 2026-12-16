@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, fileName, JobSpec, MediaInfo } from "../api";
-import { Card, FileBrowser, Icon, Notice, PageHeader, SpeakerMap } from "../components/ui";
+import { Card, FileBrowser, Icon, Notice, PageHeader, Segmented, SpeakerMap, UploadButton } from "../components/ui";
 
 type Layout = JobSpec["output"]["layout"];
 type Codec = JobSpec["output"]["codec"];
@@ -40,6 +40,11 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
   const [aboveCut, setAboveCut] = useState(true);
   const [preview, setPreview] = useState(true);
   const [previewStart, setPreviewStart] = useState(60);
+  const [separate, setSeparate] = useState(false);
+  const [sepModel, setSepModel] = useState<JobSpec["separation"]["model"]>("mdx-voc-ft");
+  const [where, setWhere] = useState<"local" | "hybrid">("local");
+  const [remote, setRemote] = useState<{ configured: boolean; url: string | null } | null>(null);
+  useEffect(() => { if (system && !system.server) api.remoteSettings().then(setRemote).catch(() => setRemote(null)); }, [system]);
 
   const laptop = system?.profile?.name === "laptop_cpu";
   const allowedCodecs = CODECS.filter((c) => c.layouts.includes(layout));
@@ -76,8 +81,9 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
         enabled: restore, model, strength: strength / 100, above_cutoff_only: aboveCut,
         preview_seconds: restore && preview ? 60 : null, preview_start: previewStart,
       },
+      separation: { enabled: separate, model: sepModel },
       quality_preset: "balanced",
-      execution: { where: "local", profile: "auto" },
+      execution: { where: restore && where === "hybrid" ? "hybrid" : system?.server ? "server" : "local", profile: "auto" },
     };
     try { const { job_id } = await api.createJob(spec); nav(`/jobs/${job_id}`); }
     catch (e: any) { setErr(e.message); setBusy(false); }
@@ -100,7 +106,7 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
 
       <div className="flex flex-wrap items-start gap-6">
         <div className="flex min-w-0 flex-[1_1_520px] flex-col gap-4">
-          <Card title="Sources" actions={<button className="btn-ghost" onClick={() => setBrowse(true)}><Icon name="plus" />Add file</button>}>
+          <Card title="Sources" actions={<div className="flex flex-wrap gap-2">{system?.server && <UploadButton label="Upload film" onUploaded={addFile} />}<button className="btn-ghost" onClick={() => setBrowse(true)}><Icon name="plus" />{system?.server ? "Files on the server" : "Add file"}</button></div>}>
             {rows.length === 0 && (
               <Notice>Add every language version of the same film: the one whose dialogue you want, and the others whose sound you want to use. Two or more are needed.</Notice>
             )}
@@ -185,6 +191,27 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
             </div>
           </Card>
 
+          <section className={`card flex flex-col gap-3.5 ${separate ? "!border-amber-deep" : ""}`}>
+            <label className="flex cursor-pointer items-start gap-3.5">
+              <input type="checkbox" className="mt-0.5 h-[22px] w-[22px] accent-amber" checked={separate} onChange={(e) => setSeparate(e.target.checked)} />
+              <span className="flex flex-col gap-1">
+                <span className="text-[15px] font-semibold">Neural centre clean-up <span className="chip ml-1.5 border-amber-deep text-amber">Optional · AI</span></span>
+                <span className="text-[13px] leading-relaxed text-muted">Helps where the versions' centre channels disagree, for example a different mix or heavy music under the voice. Only those moments use the AI. Off: the normal flow runs unchanged.</span>
+              </span>
+            </label>
+            {separate && (
+              <div className="flex flex-col gap-3 pt-1">
+                <label className="label">Separation model
+                  <select className="field" value={sepModel} onChange={(e) => setSepModel(e.target.value as typeof sepModel)}>
+                    <option value="mdx-voc-ft">MDX-Net Voc FT (faster, good on a CPU)</option>
+                    <option value="bs-roformer">BS-RoFormer (best quality, wants a GPU)</option>
+                  </select>
+                </label>
+                {laptop && <div className="text-[12.5px] text-amber">Slow on this computer: expect roughly 3 to 4 times the film's length on a Core i5.</div>}
+              </div>
+            )}
+          </section>
+
           <section className={`card flex flex-col gap-3.5 ${restore ? "!border-amber-deep" : ""}`}>
             <label className="flex cursor-pointer items-start gap-3.5">
               <input type="checkbox" className="mt-0.5 h-[22px] w-[22px] accent-amber" checked={restore} onChange={(e) => setRestore(e.target.checked)} />
@@ -212,7 +239,16 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
                     <input type="number" min={0} className="field w-32" value={previewStart} onChange={(e) => setPreviewStart(Number(e.target.value))} />
                   </label>
                 )}
-                {laptop && model !== "dsp" && <div className="text-[12.5px] text-amber">On this computer: preview recommended. A full film runs best on a GPU or the server.</div>}
+                {!system?.server && (
+                  <div className="flex flex-col gap-2">
+                    <Segmented label="Where the AI runs" value={where} onChange={setWhere}
+                      options={[{ value: "local", label: "This computer" }, { value: "hybrid", label: "Server (hybrid)" }]} />
+                    {where === "hybrid" && (remote?.configured
+                      ? <div className="text-[12.5px] text-muted">Only the dialogue stem is sent to {remote.url}; everything else stays here. If the server can't be reached, the film still finishes without restoration.</div>
+                      : <div className="text-[12.5px] text-amber">Add your server's address on the System page first.</div>)}
+                  </div>
+                )}
+                {laptop && model !== "dsp" && where === "local" && <div className="text-[12.5px] text-amber">On this computer: preview recommended. A full film runs best on a GPU, the server, or hybrid mode.</div>}
               </div>
             )}
           </section>
@@ -220,7 +256,7 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
           {err && <Notice tone="error"><Icon name="alert" />{err}</Notice>}
           <div className="flex flex-wrap items-center justify-end gap-3">
             {!ready && <span className="text-[13px] text-muted">Add at least two versions and pick the dialogue track.</span>}
-            <button className="btn-primary !px-6 !text-[15px]" disabled={!ready || busy} onClick={start}>{busy ? "Starting…" : restore && preview ? "Start preview" : "Start fusion"}</button>
+            <button className="btn-primary !px-6 !text-[15px]" disabled={!ready || busy || (restore && where === "hybrid" && !remote?.configured)} onClick={start}>{busy ? "Starting…" : restore && preview ? "Start preview" : "Start fusion"}</button>
           </div>
         </div>
       </div>

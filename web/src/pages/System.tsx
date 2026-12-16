@@ -7,7 +7,20 @@ export default function System() {
   const [s, setS] = useState<Record<string, any> | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [token, setToken] = useState(() => { try { return localStorage.getItem("fusion_token") ?? ""; } catch { return ""; } });
+  const [rUrl, setRUrl] = useState("");
+  const [rToken, setRToken] = useState("");
+  const [rMsg, setRMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [rBusy, setRBusy] = useState(false);
   useEffect(() => { api.system().then(setS).catch((e) => setErr(e.message)); }, []);
+  useEffect(() => { api.remoteSettings().then((r) => setRUrl(r.url ?? "")).catch(() => {}); }, []);
+  async function saveRemote() {
+    setRBusy(true); setRMsg(null);
+    try {
+      const r = await api.saveRemote(rUrl, rToken);
+      setRMsg(r.configured ? { tone: "ok", text: `Connected. Server profile: ${r.server_profile ?? "?"}${r.server_gpu ? ` · GPU: ${r.server_gpu}` : ""}` } : { tone: "ok", text: "Hybrid server removed." });
+    } catch (e: any) { setRMsg({ tone: "error", text: e.message }); }
+    setRBusy(false);
+  }
   const h = s?.hardware;
   return (
     <div className="mx-auto flex max-w-[1000px] flex-col gap-6">
@@ -44,6 +57,17 @@ export default function System() {
           <button className="btn-ghost" onClick={() => { try { localStorage.setItem("fusion_token", token); } catch { /* storage blocked */ } window.location.reload(); }}>Save token</button>
           <div className="text-xs text-muted">Allowed folders: {s?.media_roots?.join(", ")}</div>
         </Card>
+        {s && !s.server && (
+          <Card title="Hybrid mode server" className="md:col-span-2">
+            <p className="text-[13px] text-soft">Run the job on this computer and send only the dialogue stem to your server for AI restoration. The server runs AUDIO FUSION with <code>FUSION_SERVER=1</code> and a token.</p>
+            <div className="grid gap-3 md:grid-cols-[1fr_260px_auto] md:items-end">
+              <label className="label">Server address<input className="field" placeholder="https://my-server:8000" value={rUrl} onChange={(e) => setRUrl(e.target.value)} /></label>
+              <label className="label">Server token<input className="field" type="password" value={rToken} onChange={(e) => setRToken(e.target.value)} /></label>
+              <button className="btn-ghost" disabled={rBusy} onClick={saveRemote}>{rBusy ? "Checking…" : rUrl ? "Test and save" : "Remove"}</button>
+            </div>
+            {rMsg && <Notice tone={rMsg.tone}>{rMsg.text}</Notice>}
+          </Card>
+        )}
       </div>
     </div>
   );

@@ -45,7 +45,7 @@ export default function App() {
           <Route path="/" element={<NewJob system={sys} />} />
           <Route path="/jobs" element={<Jobs />} />
           <Route path="/jobs/:id" element={<JobDetail />} />
-          <Route path="/media" element={<MediaTools />} />
+          <Route path="/media" element={<MediaTools system={sys} />} />
           <Route path="/system" element={<System />} />
         </Routes>
       </main>

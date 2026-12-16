@@ -78,8 +78,12 @@ def decode_track(
     channel_layout: str | None,
     duration_s: float | None = None,
     on_progress: Callable[[float], None] | None = None,
+    max_seconds: float | None = None,
 ) -> DecodedTrack:
-    """Decode one audio stream to 48 kHz float32 RF64 WAV, in its original channel order."""
+    """Decode one audio stream to 48 kHz float32 RF64 WAV, in its original channel order.
+
+    `max_seconds` decodes only the beginning (used for quick measurements such as auto-sync).
+    """
     layout, order = _source_layout(channel_layout, channels)
 
     def progress(line: str) -> None:
@@ -89,6 +93,8 @@ def decode_track(
 
     base = ["-hide_banner", "-nostdin", "-y", "-i", file, "-map", f"0:{stream_index}", "-vn", "-sn",
             "-c:a", "pcm_f32le", "-f", "wav", "-rf64", "auto", "-progress", "pipe:1", "-nostats"]
+    if max_seconds:
+        base += ["-t", f"{max_seconds:.3f}"]
     try:
         run("ffmpeg", [*base, "-af", f"aresample={SR}:resampler=soxr", out_path], on_line=progress)
     except ToolError:

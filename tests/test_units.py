@@ -13,6 +13,7 @@ def test_restoration_is_off_by_default():
     assert spec.dialogue_restoration.enabled is False
     assert spec.output.layout == "7.1"
     assert spec.output.codec == "flac"
+    assert spec.separation.enabled is False  # neural centre clean-up is opt-in too
 
 
 def test_only_one_dialogue_input():
@@ -55,3 +56,31 @@ def test_shared_estimate_keeps_common_sound_and_drops_one_off_dialogue():
     dialogue[10:20] = 5.0  # strong dialogue in one version only
     est = shared_estimate(common + dialogue, [common, common * 1.0])
     assert np.allclose(est[10:20], np.abs(common[10:20]), rtol=0.05)
+
+
+def test_neural_separation_trigger():
+    """The neural separator is only consulted where the versions' centre channels disagree."""
+    from fusion_engine import rebuild
+
+    agree = np.ones((10, 10))
+    X = np.ones((2, 10, 10), dtype=complex)
+    assert rebuild._disagreement(X, agree) == pytest.approx(0.0)
+    assert rebuild._disagreement(X, np.zeros((10, 10))) > rebuild.SEP_NEED
+
+
+def test_remote_config_from_file(tmp_path, monkeypatch):
+    import json as _json
+
+    from fusion_engine.remote import RemoteClient, RemoteError, load_config
+
+    monkeypatch.delenv("FUSION_REMOTE_URL", raising=False)
+    assert load_config(tmp_path) is None
+    (tmp_path / "remote.json").write_text(_json.dumps({"url": "http://box:8000/", "token": "t"}))
+    assert load_config(tmp_path) == {"url": "http://box:8000", "token": "t"}
+    monkeypatch.setenv("FUSION_REMOTE_URL", "http://other:1")
+    assert load_config(tmp_path)["url"] == "http://other:1"
+    with pytest.raises(RemoteError):
+        RemoteClient("ftp://nope")
+    with pytest.raises(RemoteError) as e:
+        RemoteClient("http://127.0.0.1:9", timeout=2).health()
+    assert e.value.code == "remote_unreachable"

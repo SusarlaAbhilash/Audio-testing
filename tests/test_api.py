@@ -63,3 +63,75 @@ def test_extract_task(client, test_set, tmp_path):
                                                          "track_ids": [1], "out_dir": str(tmp_path / "x")}).json()["job_id"]
     st = _wait(client, job_id)
     assert st["status"] == "done" and st["outputs"][0]["file"].endswith(".eac3")
+
+
+def test_autosync_and_preview(client, test_set, tmp_path):
+    hin, tam = str(test_set / "movie_hindi.mkv"), str(test_set / "movie_tamil.mkv")
+    r = client.post("/api/v1/media/autosync", json={"reference": {"file": hin, "id": 1},
+                                                     "track": {"file": tam, "id": 1}, "seconds": 30})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    # Tamil starts 250 ms earlier than Hindi, so it needs ~+250 ms (plus any decoder delay).
+    assert 240 <= d["delay_ms"] <= 262, d
+    r = client.post("/api/v1/media/preview", json={"video": {"file": hin, "id": 0},
+                                                    "audio": {"file": tam, "id": 1},
+                                                    "start_s": 5, "duration_s": 4, "delay_ms": d["delay_ms"]})
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "video/mp4" and len(r.content) > 10_000
+
+
+@pytest.fixture()
+def server(tmp_path, test_set, monkeypatch):
+    monkeypatch.setenv("FUSION_SERVER", "1")
+    monkeypatch.setenv("FUSION_API_TOKEN", "tok")
+    return _client(tmp_path / "srv", test_set, monkeypatch)
+
+
+def _client(root, test_set, monkeypatch):
+    monkeypatch.setenv("FUSION_JOBS_DIR", str(root / "jobs"))
+    monkeypatch.setenv("FUSION_MEDIA_ROOTS", str(root / "media"))
+    (root / "media").mkdir(parents=True, exist_ok=True)
+    import importlib
+
+    import fusion_api.app as app_mod
+    import fusion_api.settings as settings_mod
+
+    importlib.reload(settings_mod)
+    importlib.reload(app_mod)
+    from fastapi.testclient import TestClient
+
+    return TestClient(app_mod.app)
+
+
+def test_server_upload_restore_and_download(server, test_set, tmp_path):
+    h = {"Authorization": "Bearer tok"}
+    assert server.get("/api/v1/system").status_code == 401
+    # Upload twice with the same name: the second must not overwrite the first.
+    paths = []
+    for _ in range(2):
+        with open(test_set / "movie_hindi.mkv", "rb") as fh:
+            r = server.post("/api/v1/uploads", files={"file": ("movie.mkv", fh)}, headers=h)
+        assert r.status_code == 200, r.text
+        paths.append(r.json()["path"])
+    assert paths[0] != paths[1]
+    assert server.post("/api/v1/media/inspect", json={"path": paths[0]}, headers=h).status_code == 200
+
+    # Hybrid server side: restore a mono dialogue stem with the built-in model and download it.
+    import subprocess
+
+    stem = tmp_path / "dia.flac"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(test_set / "movie_hindi.mkv"), "-t", "6",
+                    "-af", "pan=mono|c0=FC", "-c:a", "flac", str(stem)], check=True)
+    with open(stem, "rb") as fh:
+        up = server.post("/api/v1/uploads", files={"file": ("dia.flac", fh)}, headers=h).json()["path"]
+    r = server.post("/api/v1/remote/restore", json={"path": up, "model": "dsp"}, headers=h)
+    assert r.status_code == 200, r.text
+    job = r.json()["job_id"]
+    end = time.time() + 120
+    while (st := server.get(f"/api/v1/jobs/{job}", headers=h).json()["state"])["status"] not in ("done", "failed"):
+        assert time.time() < end
+        time.sleep(0.3)
+    assert st["status"] == "done", st["error"]
+    i = next(i for i, o in enumerate(st["outputs"]) if o["kind"] == "restored")
+    f = server.get(f"/api/v1/jobs/{job}/file?index={i}", headers=h)
+    assert f.status_code == 200 and f.content[:4] == b"fLaC"

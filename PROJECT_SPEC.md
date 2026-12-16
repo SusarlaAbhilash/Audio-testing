@@ -67,10 +67,11 @@ Intended for personal use with files the user owns. The app never decrypts discs
 
 | Area | What it does |
 | --- | --- |
-| Sync | Detects speed differences (PAL 25 vs 23.976 fps, 24 vs 23.976, 25 vs 24), start delays, and cut or inserted scenes; aligns to a fraction of a sample. |
+| Sync | Detects speed differences (PAL 25 vs 23.976 fps, 24 vs 23.976, 25 vs 24), start delays, and cut or inserted scenes; aligns to a fraction of a sample. Tells classic PAL (pitch raised) from pitch-corrected PAL (pitch kept) and undoes each the right way: resampling or time-stretching. |
 | Source scoring | Scores each track 0–100 from codec, bitrate and measured high-frequency content. |
 | Best-source rebuild | M&E from the highest-scored track; target dialogue extracted from the target track. |
 | Reference-guided upmix | Uses the per-bin channel energy shares of a source that already has the output layout (e.g. 7.1) to place the better-sounding source's audio. Generic upmix only if no such source exists. |
+| Optional neural centre clean-up | Checkbox, off by default. A vocal-separation model (MDX-Net Voc FT or BS-RoFormer via `audio-separator`) is consulted only in blocks where the versions' centre channels disagree, and only as a bound on the cross-version estimate, never as a replacement. |
 | Optional AI dialogue restoration | Checkbox, off by default. Restores high frequencies lost by low-bitrate codecs, only above the detected cut-off, with a strength blend, voice-safety check and a 60 s A/B preview mode. Backends: built-in DSP, AudioSR, Resemble Enhance. |
 | Mix | Dialogue into the centre, loudness matched to the original target track, peak kept below −1 dBFS. |
 | Outputs | FLAC (≤ 8 ch, default), 24-bit PCM WAV/RF64, E-AC-3 or AC-3 (≤ 5.1), or 7.1.4 as 12 mono stems for licensed Atmos encoders. Stems: M&E bed and dialogue. JSON report. |
@@ -78,7 +79,8 @@ Intended for personal use with files the user owns. The app never decrypts discs
 | Media tools | Inspect files, extract tracks bit-exact, combine tracks from several files into a new MKV, per-track delay (negative allowed), drift correction, in-place flag edits. |
 | Quality checks | Channels present, clipping, sync held, loudness, genuine-source coverage. |
 | Source tracking | Per block and per output channel: which source supplied the sound and placement. Timeline in the UI with A/B listening. |
-| Execution | One engine for laptop (CPU) and server (Docker, CPU or NVIDIA GPU). Jobs are queued, resumable and cancellable. |
+| Media tools: sync helpers | "Auto-sync delay" measures the delay of an audio track against a reference track (first 10 minutes); "Preview 10 s" renders a small MP4 of the video with the chosen audio and delay, played in the browser before creating the MKV. |
+| Execution | One engine for laptop (CPU) and server (Docker, CPU or NVIDIA GPU). Jobs are queued, resumable and cancellable. Server mode has upload and download buttons. **Hybrid mode:** the laptop runs the job and sends only the mono dialogue stem (FLAC) to the server for AI restoration. |
 
 ---
 
@@ -112,6 +114,7 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 ├── requirements.txt             pip install -r requirements.txt  (deps + the app)
 ├── requirements-dev.txt         + pytest, ruff, mypy, httpx
 ├── requirements-restore.txt     + optional AI restoration models
+├── requirements-separate.txt    + optional neural centre clean-up (audio-separator, CPU torch)
 ├── engine/fusion_engine/        the audio engine (no UI code)
 │   ├── __init__.py              __version__ = "0.1.0"
 │   ├── tools.py                 find/run FFmpeg & MKVToolNix safely
@@ -124,12 +127,16 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 │   ├── rebuild.py               best-source rebuild + upmix
 │   ├── restore/__init__.py      public API of the restoration module
 │   ├── restore/core.py          optional AI dialogue restoration
+│   ├── separate/__init__.py     public API of the separation module
+│   ├── separate/core.py         optional neural vocal separation (Separator)
+│   ├── remote.py                hybrid mode client (upload, restore on server, download)
 │   ├── mix.py                   final mix + loudness match
 │   ├── encode.py                FLAC / PCM / E-AC-3 / AC-3 / 7.1.4 stems
 │   ├── qc.py                    quality checks
 │   ├── mkvtools/inspect.py      inspect (mkvmerge -J + ffprobe)
 │   ├── mkvtools/extract.py      extract tracks bit-exact
 │   ├── mkvtools/mux.py          combine into MKV, delays, drift, propedit
+│   ├── mkvtools/quicktools.py   auto_sync (delay of a track vs a reference), preview (10 s MP4)
 │   ├── pipeline.py              stage runner with checkpoints and events
 │   └── cli.py                   `fusion` command
 ├── api/fusion_api/
@@ -139,13 +146,13 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 ├── web/                         React + TypeScript UI (Vite, Tailwind)
 │   ├── src/api.ts               typed API client
 │   ├── src/App.tsx              shell, sidebar, routes
-│   ├── src/components/ui.tsx    Icon, Card, PageHeader, Bar, Notice, Segmented, SpeakerMap, FileBrowser
+│   ├── src/components/ui.tsx    Icon, Card, PageHeader, Bar, Notice, Segmented, SpeakerMap, FileBrowser, UploadButton
 │   └── src/pages/               NewJob, Jobs, JobDetail, MediaTools, System
 ├── scripts/
 │   ├── start-local.ps1          Windows: install missing tools with winget, set up, start
 │   ├── start-local.sh           macOS/Linux: check tools, set up, start
 │   └── make_test_set.py         synthetic multi-language test film with ground truth
-├── tests/                       pytest suite (19 tests)
+├── tests/                       pytest suite (24 tests)
 ├── docker/                      Dockerfile.cpu, Dockerfile.gpu, compose.yaml
 ├── models/registry.yaml         optional models, sources, licences
 ├── examples/job.json            example job
@@ -168,6 +175,12 @@ The script installs anything missing with winget (`Python.Python.3.12`, `Gyan.FF
 `MoritzBunkus.MKVToolNix`, `OpenJS.NodeJS.LTS`), refreshes PATH (and adds `C:\Program Files\MKVToolNix`),
 creates `.venv`, runs `pip install -r requirements.txt`, builds the web UI if `web/dist` is missing,
 then opens http://127.0.0.1:8765 and runs `fusion serve`. `-SetupOnly` stops after setup.
+
+Optional extras (each file includes `requirements.txt`):
+- `pip install -r requirements-separate.txt` — neural centre clean-up (`audio-separator[cpu]`, `audioread`,
+  `librosa`). The model file (~65 MB for MDX-Net Voc FT) downloads on first use into `FUSION_MODEL_DIR`
+  (default `~/.audio-fusion/models`). For an NVIDIA GPU install `audio-separator[gpu]` instead.
+- `pip install -r requirements-restore.txt` — AI dialogue restoration models.
 
 **Manual (any OS):**
 
@@ -360,7 +373,15 @@ average, clip at 0.
    stretched by each candidate ratio (`np.interp`); pick the highest `xcorr_peak` score.
 3. If ratio ≠ 1: `resample_speed` the whole source with `soxr.ResampleStream(48000, 48000·ratio, ch,
    quality="VHQ")` in 30 s chunks to `<stem>_speed<ratio:.5f>.wav` (pitch follows speed, as in a PAL
-   speed-up); recompute its envelope. (Pitch-corrected PAL sources are not handled specially.)
+   speed-up); recompute its envelope.
+   **Pitch-corrected PAL** (sped up with the pitch kept): before resampling, `pitch_was_kept(target,
+   source, ratio)` compares long-term spectra. `_log_spectrum(x)` = Welch PSD of a 60 s mono excerpt from the
+   middle, interpolated onto a log-frequency grid (96 bins per octave, 100 Hz–8 kHz), in dB, detrended (linear
+   fit removed). Correlate the target's log spectrum with the source's as-is and with the source's shifted by
+   `log2(ratio)` octaves (what resampling would do). If as-is correlates higher by more than 0.05, pitch was
+   kept → `timestretch_speed`: `ffmpeg -af rubberband=tempo=<1/ratio>:transients=crisp:window=standard`
+   (fallback `atempo`) to `<stem>_tempo<ratio:.5f>.wav`, keeping the column order (write a new sidecar with
+   `save_meta`). Set `EditMap.speed_fix` = `"resample"` | `"timestretch"` | `"none"`.
 4. `coarse` = `xcorr_peak(env_t, env_s)` lag.
 5. Window length `win_s = clip(duration_s / 6, 5, 30)`, hop `win_s / 3`.
    `local_offsets(env_t, env_s, coarse, win_s, hop_s, search_s=20, near_s=4)`: for each target window
@@ -389,11 +410,17 @@ average, clip at 0.
     source read at each offset), clipped to ±3; split at the cumulative-sum optimum. Clamp so each segment
     keeps at least 1 s.
 
-**EditMap** (saved as JSON): `source_file, speed_ratio, speed_name, segments: [{target_start, target_end,
+**Time-stretched sources** are not sample-coherent with the target, so for them skip `refine_offset`
+(GCC-PHAT) and `refine_boundary_fine`, and use `fine = offset_frames · hop`; boundaries get a second, wider
+pass `refine_boundaries(..., search=300, w=60, step=2)`. In the rebuild they are used for scoring and
+masks but never for exact complex subtraction (`Source.phase_ok = False`), and their score is reduced by 15.
+
+**EditMap** (saved as JSON): `source_file, speed_ratio, speed_name, speed_fix, segments: [{target_start, target_end,
 offset, confidence}]`, samples at 48 kHz on the target timeline. `source_sample = target_sample + offset`
 (fractional). `offset_at(sample)` returns `(offset, confidence)` or `None` if no segment covers it.
 
 Measured on the synthetic film: offsets within 1 sample; cut placed within 5 ms; PAL detected.
+Pitch-corrected PAL (German test track): detected as `timestretch`, offsets correct, cut within 0.2 s.
 Note: FFmpeg versions differ in whether they trim the E-AC-3 decoder's 256-sample start delay; the edit map
 measures whatever the decoder produces, so both are handled.
 
@@ -403,7 +430,8 @@ Constants: `NFFT = 2048`, `HOP = 512` (75 % overlap, Hann), `EPS = 1e-9`, `AGREE
 `SHARED_CORR = 0.9`. STFT via `scipy.signal.stft(..., nperseg=2048, noverlap=1536, axis=0)` stored as
 complex64 `(freq, frames)`; inverse via `istft`, trimmed/padded to the block length.
 
-**Data types.** `Source(name, track: DecodedTrack, edit_map: EditMap | None, score, is_target=False)`
+**Data types.** `Source(name, track: DecodedTrack, edit_map: EditMap | None, score, is_target=False,
+phase_ok=True)`
 (the target has no edit map). `BlockRecord(start_s, end_s, quality_source, placement_source, method
 ("rebuild" | "fallback"), sources, channels: {output channel: [source names]})`.
 
@@ -457,13 +485,20 @@ the block's first and last sample.
    target, frac-shifted. `(m_c, agree, est) = shared_estimate(T, others, complex_out=True)`;
    `est = min(est, |T|)`; `d_mask = sqrt(clip(1 − est² / |T|², 0, 1))`;
    `D = agree · (T − m_c) + (1 − agree) · d_mask · T` (exact complex subtraction where two versions agree,
-   Wiener-style mask elsewhere). Sum C at 1.0, or L and R at 0.7071 each. Divide by the quality source's centre
+   Wiener-style mask elsewhere). Only `phase_ok` donors are used here (all donors if none is).
+   **With the neural separator** (`separator` given and `_disagreement(T, agree) > SEP_NEED = 0.25`, i.e. more
+   than a quarter of the energy is in bins where no two versions agree): `(_, rest) = separator.split(target
+   centre)` (cached per block), `me_est = min(est, |STFT(rest)|)`, `d_mask` from `me_est` instead of `est`;
+   the agree part is unchanged. The network can only lower the M&E estimate, never invent one. Record
+   `BlockRecord.separated = True`. Sum C at 1.0, or L and R at 0.7071 each. Divide by the quality source's centre
    gain relative to the target to put the dialogue at the quality source's level.
 3. **M&E in the quality source's layout** (quality = highest score among sources available in this block).
    For each of its channels: `Q` = its own STFT (frac-shifted); others = every other available source's
    `candidate` for that channel, gain-matched to the quality scale. If the channel is LFE, or there are no
    others, or every other source's calibrated correlation for this channel is ≥ 0.9 → copy `Q` untouched.
-   Otherwise `Q · shared_mask(Q, others)` (removes the quality source's own foreign dialogue).
+   Otherwise `Q · shared_mask(Q, others)` (removes the quality source's own foreign dialogue). For C with a
+   separator in a disagreeing block: `mag = min(|rest_Q|, est_Q, |Q|)`, `q_bed = agree · masked + (1 − agree)
+   · mag · Q/|Q|`.
 4. **Placement into the output layout:**
    - quality layout == output layout → use the M&E bed as is;
    - else if `upmix = reference_guided` and a source has exactly the output layout (the **placement** source:
@@ -489,12 +524,14 @@ the block's first and last sample.
 on_progress, cancelled)`: `bed.wav` (output layout, quality-source level), `dialogue.wav` (mono),
 and `rebuild_report.json`:
 `{quality_source, placement_source, output_layout, gains_to_target, gains_to_quality,
-channel_similarity_to_quality, blocks: [BlockRecord...], fallback_seconds}`.
+channel_similarity_to_quality, blocks: [BlockRecord...], fallback_seconds, separated_seconds}`.
 
 Measured on the synthetic film (truth known): channels copied from the lossless source 63–84 dB SNR;
 back surrounds from a 5.1 source with a 7.1 reference 6–8 dB SNR (generic upmix: ≈ 0 dB), placement envelope
 correlation 0.94 (generic 0.78); centre channel when all three dubs talk simultaneously ≈ 5 dB SNR; extracted
-dialogue ≈ 2 dB better than the raw target centre.
+dialogue ≈ 2 dB better than the raw target centre. With the neural separator (MDX-Net Voc FT, 75 s film):
+centre M&E 4.5 → 4.9 dB, dialogue 8.8 → 8.9 dB, at ~40× the run time on 2 CPU cores. The synthetic voice is
+not real speech, so judge it on real films with A/B listening.
 
 ### 8.9 `restore/` — optional AI dialogue restoration
 
@@ -530,6 +567,36 @@ Runs **only** when `dialogue_restoration.enabled` is true, on the mono dialogue 
      is > 0.9; otherwise keep the original for that region and mark it `applied: false`.
   5. Scale down if peak > 0.99. Write `out_path` plus `out_path.report.json`
      `{model, strength, cutoff_hz, above_cutoff_only, segments: [{start_s, end_s, applied}], preview, note?}`.
+
+### 8.9a `separate/` — optional neural vocal separation
+
+`MODELS = {"mdx-voc-ft": "UVR-MDX-NET-Voc_FT.onnx", "bs-roformer": "model_bs_roformer_ep_317_sdr_12.9755.ckpt"}`.
+`MODEL_DIR` = env `FUSION_MODEL_DIR` or `~/.audio-fusion/models`. `ensure_separator()` raises
+`SeparationUnavailable` if `importlib.util.find_spec("audio_separator")` is None. `Separator(model)`: loads
+`audio_separator.separator.Separator(model_file_dir=MODEL_DIR, output_dir=<temp>, output_format="WAV")` lazily
+under a lock; `split(x: mono float32 at 48 kHz) -> (voice, rest)`: resample to 44.1 kHz (soxr), write a temp
+WAV, `separate()`, pick the output whose name contains "(Vocals)" (the other is the rest), resample back,
+trim/pad to the input length. `close()` removes the temp folder.
+
+Pipeline: when `spec.separation.enabled`, `_stage_rebuild` creates a `Separator` and passes it to `rebuild`;
+on `SeparationUnavailable` it adds the warning "Neural centre clean-up skipped: …" and reruns without it.
+
+### 8.9b `remote.py` — hybrid mode client
+
+`load_config(jobs_dir)`: env `FUSION_REMOTE_URL` (+ `FUSION_REMOTE_TOKEN`), else `<jobs dir>/remote.json`
+`{url, token}`, else None. `RemoteClient(url, token, timeout=120)` uses `http.client` only (no extra
+dependency): `request(method, path, payload)` JSON with Bearer token; errors → `RemoteError(message, code)`
+with codes `remote_unreachable`, `remote_unauthorized`, `remote_failed`, `bad_remote_url`.
+`upload(path)` streams multipart to `POST /api/v1/uploads` in 4 MB chunks with a computed Content-Length;
+`download(path, dest)` streams to disk. `restore(flac, dest, model, strength, above_cutoff_only, on_progress,
+cancelled)`: health → upload (progress 0–30) → `POST /api/v1/remote/restore` → poll `GET /jobs/{id}` every
+2 s (30–90; cancel forwards `POST /jobs/{id}/cancel`) → download the output of kind `restored` → `DELETE
+/jobs/{id}` → return the server's report.
+
+Pipeline restore stage with `execution.where = "hybrid"`: write the dialogue (or the preview window) as mono
+FLAC, `RemoteClient.restore`, decode the result back to `dialogue_restored(.preview).wav`, report `where:
+"server"`. If the server fails for a full film, warn "Hybrid AI restoration skipped: …" and finish with the
+plain dialogue.
 
 ### 8.10 `mix.py`
 
@@ -607,6 +674,17 @@ the output has at least as many tracks; return `{output, tracks, duration_s}`.
 **`drift_from_two_points(t1_s, offset1_ms, t2_s, offset2_ms) -> (delay_ms, stretch)`**:
 `slope = (off2 − off1) / ((t2 − t1) · 1000)`, `stretch = 1 + slope`, `delay = off1 − slope · t1 · 1000`
 (mkvmerge maps ts → ts · stretch + delay). Small drifts only; a 4 % PAL difference must be resampled.
+
+**`auto_sync(ref_file, ref_id, file, track_id, seconds=600, work_dir)`** (`quicktools.py`): decode the first
+`seconds` of both tracks (`decode_track(..., max_seconds)` adds `-t`), `build_edit_map(ref, trk)`, take the
+longest segment: `delay_ms = (ref.delay_ms − trk.delay_ms) − offset · 1000 / 48000`; return `{delay_ms,
+confidence, speed, speed_fix, segments, note}`; note warns when the speed differs (a delay cannot fix that:
+use a fusion job) or when edits are present (the delay is right for the longest part only).
+
+**`preview(video_file, video_id, audio_file, audio_id, out_path, start_s=60, duration_s=10, delay_ms=0)`**:
+`ffmpeg -ss start -t dur -i video`, and the audio input seeked to `start − delay/1000` (if negative, seek 0
+and `adelay` the gap), `-map` the chosen streams, scale to 480 p, H.264 (`libx264 -preset veryfast -crf 28`,
+fallback `libopenh264`), AAC 160 kbps stereo, `+faststart`.
 
 **`propedit(path, track_id, language?, name?, default?, forced?)`**: `mkvpropedit FILE --edit
 track:<id+1> --set language=… --set name=… --set flag-default=0|1 --set flag-forced=0|1`. The only
@@ -702,8 +780,13 @@ the new MKV. The user's original files are never modified.
     "preview_seconds": null,       // e.g. 60 for an A/B preview only
     "preview_start": 0.0
   },
+  "separation": {
+    "enabled": false,              // neural centre clean-up checkbox: false = normal flow only
+    "model": "mdx-voc-ft"          // "mdx-voc-ft" | "bs-roformer"
+  },
   "quality_preset": "balanced",    // "fast" | "balanced" | "best" (reserved)
   "execution": {"where": "local", "profile": "auto", "work_dir": null}
+  // where: "local" | "server" | "hybrid" (hybrid = AI restoration on the configured server)
 }
 ```
 
@@ -745,6 +828,8 @@ Base path `/api/v1`. OpenAPI docs at `/api/docs`. Errors are JSON `{"error": {"c
 | `FUSION_SERVER` | `1` = server mode: token required (startup fails without it), uploads enabled, uploads folder added to the allowed roots | off |
 | `FUSION_WEB_DIR` | built web UI | `<repo>/web/dist` |
 | `FUSION_MAX_UPLOAD_GB` | upload limit | 20 |
+| `FUSION_REMOTE_URL`, `FUSION_REMOTE_TOKEN` | laptop side of hybrid mode (overrides `remote.json`) | none |
+| `FUSION_MODEL_DIR` | neural separation model files | `~/.audio-fusion/models` |
 
 Every path received from a client is resolved and must sit inside an allowed root (`settings.allowed`).
 
@@ -755,7 +840,12 @@ Every path received from a client is resolved and must sit inside an allowed roo
 | GET `/health` | – | `{ok, version}` (no auth) |
 | GET `/system` | – | `hw.report()` + `tools`, `server`, `media_roots`, `version` |
 | GET `/fs/list` | `?path=` (none = list roots) | `{path, parent, entries: [{name, path, dir, size?}]}`; folders first; hidden entries skipped; files limited to media extensions (.mkv .mka .mp4 .m4a .m2ts .ts .mov .ac3 .eac3 .thd .dts .flac .wav .w64 .aac .opus .mp3 .srt .ass .sup) |
-| POST `/uploads` | multipart `file` | `{path, size}`; server mode only; streamed in 8 MB chunks; 413 above the limit |
+| POST `/uploads` | multipart `file` | `{path, size}`; server mode only; streamed in 8 MB chunks; 413 above the limit; an existing name gets a `-<8 hex>` suffix (never overwritten) |
+| POST `/remote/restore` | `{path, model, strength, above_cutoff_only}` | `{job_id}` (kind `restore`): hybrid server side; checks the model is installed first (422 `restore_unavailable`); the job restores the mono stem, outputs `{kind: "restored"}` FLAC and deletes the upload |
+| GET `/settings/remote` | – | `{configured, url}` (the token is never returned) |
+| PUT `/settings/remote` | `{url, token}` | tests `GET /system` on that server, then writes `<jobs dir>/remote.json`; empty url removes it; refused in server mode |
+| POST `/media/autosync` | `{reference: {file, id}, track: {file, id}, seconds=600}` (20–1800) | `auto_sync` result |
+| POST `/media/preview` | `{video: {file, id}, audio: {file, id}, start_s, duration_s, delay_ms}` | MP4 file (from `<jobs dir>/previews`, files older than 1 h are removed) |
 | POST `/media/inspect` | `{path}` | MediaInfo |
 | POST `/media/extract` | `{path, track_ids, out_dir?}` (default `<stem> - extracted` next to the file) | `{job_id}` (kind `extract`) |
 | POST `/media/mux` | MuxSpec | `{job_id}` (kind `mux`) |
@@ -828,7 +918,12 @@ with sizes, up button, remembers the last folder; folder-pick mode with "Use thi
    *AI dialogue restoration* card (amber): the checkbox (off by default) and, when ticked: strength slider,
    model select (AudioSR speech, Resemble Enhance, built-in harmonic restoration), "repair only above the
    cut-off", "60-second preview first" with start time, and a laptop warning when an AI model is chosen on the
-   CPU profile. Start button ("Start fusion" / "Start preview") enabled with ≥ 2 sources and a dialogue track;
+   CPU profile; outside server mode a "Where the AI runs" switch (This computer / Server (hybrid)) with a note
+   naming the server, or a prompt to add one on the System page (start is disabled until then).
+   *Neural centre clean-up* card (amber, above restoration): checkbox off by default; when ticked a model
+   select (MDX-Net Voc FT / BS-RoFormer) and a laptop speed note. In server mode the Sources card has an
+   "Upload film" button (`UploadButton`: hidden file input, XHR with upload progress bar, resolves to the
+   server path, then `inspect`) beside "Files on the server". Start button ("Start fusion" / "Start preview") enabled with ≥ 2 sources and a dialogue track;
    navigates to the job page.
 2. **Jobs and queue** (`/jobs`): list polled every 3 s: kind chip, title, progress bar, status chip,
    created time; each row links to the job.
@@ -840,15 +935,20 @@ with sizes, up button, remembers the last folder; folder-pick mode with "Use thi
    of its sound (surround lanes show the placement source when reference-guided); centre lanes split
    top/bottom: M&E source / dialogue. Clicking a block selects it; A/B buttons play `/clip` for Output,
    Original and each donor (up to 15 s) in an `<audio>` player. Sources panel with scores and fallback
-   seconds. *Quality checks* card. *Files* card listing outputs (preview files get an inline audio player).
+   seconds. *Quality checks* card. *Files* card listing outputs (preview files get an inline audio player; every
+   output has a Download button → `/jobs/{id}/file?index=` with the token).
 4. **Media tools** (`/media`): segmented tabs Extract / Combine (count) / Delay & drift. Left: track table of
    the opened file (checkbox, ID, type chip, format with channels/bitrate or resolution/fps, language, delay,
    default) and "Add selected to Combine". Extract tab: selected tracks, output folder, Extract button
    (creates an extract job). Combine tab: ordered list of collected tracks from any files, each with language,
    track name, delay (ms, negative allowed), default checkbox, move up and remove; output file; Create MKV
-   (creates a mux job). Delay & drift tab: two time/offset pairs → `/media/drift` result.
+   (creates a mux job). Each audio item has **Auto-sync delay** (reference = an audio track from the video's
+   file, else the first other audio track; fills the delay and shows the note). **Check sync before creating**
+   panel: audio select, start seconds, **Preview 10 s** → `<video>` player with the MP4 blob. In server mode
+   an "Upload from this device" button sits beside "Files on the server". Delay & drift tab: two time/offset pairs → `/media/drift` result.
 5. **System** (`/system`): hardware, profile, tools (missing ones in red), server token field (stored in
-   `localStorage` with try/catch; sent as Bearer header or `?token=`), allowed folders.
+   `localStorage` with try/catch; sent as Bearer header or `?token=`), allowed folders. Outside server mode a
+   *Hybrid mode server* card: address, token, "Test and save" (shows the server's profile and GPU) or Remove.
 
 ---
 
@@ -863,21 +963,25 @@ with sizes, up button, remembers the last folder; folder-pick mode with "Use thi
   times a syllable envelope (~4 Hz), in phrases of 1.5–4 s with 0.8–2.5 s pauses, plus fricative noise.
 - **Versions:** `movie_tamil.mkv` 7.1 FLAC (reference timing); `movie_hindi.mkv` 5.1 E-AC-3 192 kbps,
   250 ms late, 2.5 s cut out at 53 % of the length; `movie_english.mkv` 5.1 AC-3 448 kbps, PAL speed-up
-  (resampled by 23.976/25). Each MKV carries a black MPEG-4 video track at 23.976 fps. Also writes
+  (resampled by 23.976/25); `movie_german.mkv` 5.1 AC-3 448 kbps, dialogue seed 4, **pitch-corrected PAL**
+  (`rubberband=tempo=25/23.976`, Tamil timing). Each MKV carries a black MPEG-4 video track at 23.976 fps. Also writes
   `truth_me_71.wav`, `truth_dialogue_hin.wav`, `truth.json`.
 
-Test suite (`pytest -q`, 19 tests, builds a 30 s film once per run):
+Test suite (`pytest -q`, 24 tests, builds a 30 s film once per run):
 - **units:** restoration off by default; single dialogue role; 5.1 back-surround normalisation; 7.1→5.1 fold
-  gains; drift maths; `xcorr_peak` and `gcc_phat` find a known lag; shared estimate removes one-off dialogue.
+  gains; drift maths; `xcorr_peak` and `gcc_phat` find a known lag; shared estimate removes one-off dialogue; separation off by default; separation trigger
+  (`_disagreement`); remote config (file, env, bad URL, unreachable server).
 - **media tools:** inspect; extract is bit-exact (compare **stream-copied packet** MD5s, not decoded audio);
   mux with delays including a negative delay (relative to the video, against the source's own delays);
   refuse to overwrite an input.
-- **pipeline:** sync finds delay, cut and PAL (accept a 0 or 256-sample decoder delay); full job without
+- **pipeline:** sync finds delay, cut and PAL (accept a 0 or 256-sample decoder delay), English
+  `speed_fix = resample`; German `timestretch` with offsets within 10 ms; full job without
   restoration (restore skipped, QC pass/warn, 8-channel output, MKV with the new default track); restoration
   preview produces both A/B files; a missing AI backend skips restoration with a warning; resume reruns only
   the unfinished stage.
 - **API:** health/system/fs-list and path guard (403 outside roots); inspect + fusion job + report + clips;
-  extract task.
+  extract task; auto-sync (Tamil ≈ +250 ms) and preview MP4; server mode: token required, two uploads with the
+  same name kept apart, `/remote/restore` with the built-in model and download of the FLAC.
 
 ---
 
@@ -901,15 +1005,17 @@ Test suite (`pytest -q`, 19 tests, builds a 30 s film once per run):
 ## 17. Known limits and roadmap
 
 - **Centre channel when every dub talks at the same moment:** cross-version estimation cannot separate
-  simultaneous dialogue well (≈ 5 dB SNR on the synthetic test). Planned: neural dialogue/music/effects
-  separation (BandIt/Banquet, RoFormer), used only on bins where versions disagree.
+  simultaneous dialogue well (≈ 5 dB SNR on the synthetic test). The optional neural clean-up helps a little
+  on synthetic audio; its real benefit must be checked on real films. It is slow on a CPU (≈ 3–4× the film
+  length on a Core i5).
 - **Replaced music or rebuilt effects** in a dub: those segments fall back to the original target mix
   (shown as fallback in the report).
-- **Pitch-corrected PAL** sources (sped up without pitch change) are not handled specially.
+- **Pitch-corrected PAL** sources are time-stretched back; cut placement is coarser (≈ 0.2 s) than for
+  resampled sources, and they never supply exact-phase subtraction.
 - **Dolby Digital Plus 7.1, TrueHD and Atmos** encoding need Dolby-licensed encoders; FFmpeg's E-AC-3
   encoder stops at 5.1. AUDIO FUSION exports 7.1.4 stems for licensed tools. Dolby marks are trademarks of
   Dolby Laboratories; the project is not affiliated with Dolby and uses no Dolby logos.
-- **Hybrid mode** (run only AI restoration on a server) and a licensed-encoder plug-in slot are planned.
+- A licensed-encoder plug-in slot is planned.
 - AI restoration models are slow on a laptop CPU: preview there, full films on an NVIDIA GPU or server.
 
 ---
@@ -933,7 +1039,10 @@ Build in this order; each step has a check that proves it works.
 8. **rebuild.py** (§8.8). *Check:* against `truth_me_71.wav` (map target time to truth time with the Tamil
    edit map, including the fractional offset): copied channels > 60 dB SNR; reference-guided back surrounds
    beat generic upmix.
-9. **mix.py, encode.py, qc.py** (§8.10–8.12). **restore/** (§8.9).
+9. **mix.py, encode.py, qc.py** (§8.10–8.12). **restore/** (§8.9). **separate/** (§8.9a): *Check:* with
+   the separator on, centre M&E SNR is not worse than without it. **remote.py** (§8.9b): *Check:* run a second
+   instance with `FUSION_SERVER=1 FUSION_API_TOKEN=…`, set `FUSION_REMOTE_URL`, run a job with
+   `where: "hybrid"` and the `dsp` model: restore stage reports `where: "server"`.
 10. **pipeline.py and cli.py** (§9, §12). *Check:* `fusion run examples/job.json` (with your paths)
     finishes with QC pass and a new MKV.
 11. **API** (§13). *Check:* API tests pass; SSE streams stage events.

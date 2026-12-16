@@ -1,0 +1,9 @@
+# OPTIONAL: neural dialogue separation for the centre channel (the "Neural centre clean-up"
+# checkbox). Pulls in PyTorch and ONNX Runtime. Models download on first use to
+# ~/.audio-fusion/models (set FUSION_MODEL_DIR to change it).
+# CPU is fine for the default model on short clips; a whole film runs much faster on an
+# NVIDIA GPU (install the CUDA build of PyTorch first) or on the server.
+-r requirements.txt
+audio-separator[cpu]>=0.30
+audioread
+librosa

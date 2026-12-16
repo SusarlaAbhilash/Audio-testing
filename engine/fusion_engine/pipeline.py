@@ -25,6 +25,7 @@ from .mix import mix
 from .mkvtools import MuxSpec, MuxTrack, inspect, mux
 from .qc import check
 from .rebuild import Source, rebuild
+from .remote import RemoteError
 from .restore import RestoreUnavailable, restore_dialogue
 from .sync import EditMap, build_edit_map
 from .tools import ToolError
@@ -129,7 +130,7 @@ class Pipeline:
             self.state["status"] = "done"
         except JobCancelled:
             self.state["status"] = "cancelled"
-        except (ToolError, RestoreUnavailable, ValueError, FileNotFoundError) as exc:
+        except (ToolError, RestoreUnavailable, ValueError, FileNotFoundError, RemoteError) as exc:
             self._fail(exc, getattr(exc, "code", "job_failed"))
         except Exception as exc:  # unexpected: keep the traceback in the job folder
             (self.dir / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
@@ -203,7 +204,7 @@ class Pipeline:
             path = str(self.dir / f"{t['key']}.editmap.json")
             em.save(path)
             maps[t["key"]] = {"edit_map": path, "aligned": aligned.path, "speed": em.speed_name,
-                              "segments": len(em.segments)}
+                              "speed_fix": em.speed_fix, "segments": len(em.segments)}
         self.state["data"]["sync"] = maps
 
     def _sources(self) -> tuple[Source, list[Source]]:
@@ -213,22 +214,93 @@ class Pipeline:
                         d["scores"][d["target"]]["score"], is_target=True)
         donors = []
         for key, m in d.get("sync", {}).items():
+            stretched = m.get("speed_fix") == "timestretch"
+            # A time-stretched source carries stretching artefacts: prefer other sources for sound quality.
+            score = d["scores"][key]["score"] - (15.0 if stretched else 0.0)
             donors.append(Source(names[key], DecodedTrack.load(m["aligned"]), EditMap.load(m["edit_map"]),
-                                 d["scores"][key]["score"]))
+                                 score, phase_ok=not stretched))
         return target, donors
 
     def _stage_rebuild(self) -> None:
         target, donors = self._sources()
-        rep = rebuild(target, donors, LAYOUTS[self.spec.output.layout], str(self.dir),
-                      upmix_mode=self.spec.upmix.mode, block_seconds=self.profile.block_seconds,
-                      on_progress=lambda p, m: self._emit("rebuild", progress=p, message=m),
-                      cancelled=self.cancel.is_set)
+        separator = None
+        if self.spec.separation.enabled:
+            from .separate import SeparationUnavailable, Separator
+
+            try:
+                separator = Separator(self.spec.separation.model)
+            except SeparationUnavailable as exc:
+                # Do no harm: rebuild without it and say why.
+                self.state.setdefault("warnings", []).append(f"Neural centre clean-up skipped: {exc}")
+        try:
+            rep = rebuild(target, donors, LAYOUTS[self.spec.output.layout], str(self.dir),
+                          upmix_mode=self.spec.upmix.mode, block_seconds=self.profile.block_seconds,
+                          on_progress=lambda p, m: self._emit("rebuild", progress=p, message=m),
+                          cancelled=self.cancel.is_set, separator=separator)
+        except Exception as exc:
+            from .separate import SeparationUnavailable
+
+            if separator is None or not isinstance(exc, SeparationUnavailable):
+                raise
+            self.state.setdefault("warnings", []).append(f"Neural centre clean-up skipped: {exc}")
+            rep = rebuild(target, donors, LAYOUTS[self.spec.output.layout], str(self.dir),
+                          upmix_mode=self.spec.upmix.mode, block_seconds=self.profile.block_seconds,
+                          on_progress=lambda p, m: self._emit("rebuild", progress=p, message=m),
+                          cancelled=self.cancel.is_set)
+        finally:
+            if separator is not None:
+                separator.close()
         self.state["data"]["rebuild"] = {k: v for k, v in rep.items() if k != "blocks"}
+
+    def _restore_remote(self, out: str, start_s: float = 0.0, seconds: float | None = None) -> dict:
+        """Hybrid mode: restore the dialogue stem (or a window of it) on the configured server."""
+        import numpy as np
+
+        from .audio.io import AudioReader, AudioWriter, decode_track, write_meta_for
+        from .remote import RemoteClient, RemoteError, load_config
+
+        cfg = load_config(self.dir.parent)
+        if not cfg:
+            raise RemoteError("Hybrid mode needs a server: add its address on the System page "
+                              "(or set FUSION_REMOTE_URL and FUSION_REMOTE_TOKEN).", "remote_not_configured")
+        r = self.spec.dialogue_restoration
+        dia = DecodedTrack.load(str(self.dir / "dialogue.wav"))
+        send = str(self.dir / "dialogue_send.wav")
+        with AudioReader(dia) as rd, AudioWriter(send, 1) as w:
+            s0 = int(start_s * SR)
+            n = int(seconds * SR) if seconds else rd.frames
+            x = rd.read(s0, min(n, rd.frames - s0))
+            w.write(x.astype(np.float32))
+        flac = encode(write_meta_for(send, "1.0", len(x)), "flac", str(self.dir / "dialogue_send"))[0]
+        got = str(self.dir / "dialogue_restored_remote.flac")
+        report = RemoteClient(cfg["url"], cfg.get("token", "")).restore(
+            flac, got, model=r.model, strength=r.strength, above_cutoff_only=r.above_cutoff_only,
+            on_progress=lambda p, m: self._emit("restore", progress=p, message=m), cancelled=self.cancel.is_set)
+        decode_track(got, 0, out, channels=1, channel_layout="mono")
+        report["where"] = "server"
+        return report
 
     def _stage_restore(self) -> str | None:
         r = self.spec.dialogue_restoration
         if not r.enabled:
             return "skipped"
+        if self.spec.execution.where == "hybrid":
+            if r.preview_seconds:
+                out = str(self.dir / "dialogue_restored_preview.wav")
+                self.state["data"]["restore"] = self._restore_remote(out, r.preview_start, r.preview_seconds)
+                self._make_preview_files(r.preview_start, r.preview_seconds)
+                for k in ("mix", "encode", "qc", "mux"):
+                    self.state["stages"][k]["status"] = "skipped"
+                    self.state["stages"][k]["message"] = "Preview only"
+                return "stop"
+            try:
+                self.state["data"]["restore"] = self._restore_remote(str(self.dir / "dialogue_restored.wav"))
+            except RemoteError as exc:
+                # Do no harm: finish the film with the plain dialogue and say why.
+                self.state.setdefault("warnings", []).append(f"Hybrid AI restoration skipped: {exc}")
+                (self.dir / "dialogue_restored.wav").unlink(missing_ok=True)
+                return "skipped"
+            return None
         dia = DecodedTrack.load(str(self.dir / "dialogue.wav"))
         if r.preview_seconds:
             out = str(self.dir / "dialogue_restored_preview.wav")

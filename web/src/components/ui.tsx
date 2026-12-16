@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useState } from "react";
-import { api, FsEntry } from "../api";
+import { api, FsEntry, upload } from "../api";
 
 export function Icon({ name, size = 18 }: { name: string; size?: number }) {
   const p = { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
@@ -14,6 +14,7 @@ export function Icon({ name, size = 18 }: { name: string; size?: number }) {
     case "play": return <svg {...p}><path d="M7 5l12 7-12 7z" fill="currentColor" /></svg>;
     case "x": return <svg {...p}><path d="M6 6l12 12M18 6L6 18" /></svg>;
     case "up": return <svg {...p}><path d="M12 19V5M5 12l7-7 7 7" /></svg>;
+    case "down": return <svg {...p}><path d="M12 5v14M5 12l7 7 7-7" /></svg>;
     case "alert": return <svg {...p}><path d="M12 3l10 18H2z" /><path d="M12 10v5M12 18v.5" /></svg>;
     default: return null;
   }
@@ -152,5 +153,29 @@ export function FileBrowser({ open, onClose, onPick, pickDir = false, title }: {
         )}
       </div>
     </div>
+  );
+}
+
+/** Server mode: pick a file on this device and upload it to the server, with progress. */
+export function UploadButton({ onUploaded, label = "Upload file" }: { onUploaded: (serverPath: string) => void; label?: string }) {
+  const [pct, setPct] = useState<number | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <span className="inline-flex flex-col gap-1.5">
+      <label className={`btn-ghost cursor-pointer ${pct !== null ? "pointer-events-none opacity-60" : ""}`}>
+        <Icon name="up" />{pct !== null ? `Uploading ${Math.round(pct)}%` : label}
+        <input type="file" className="sr-only" accept=".mkv,.mka,.mp4,.m4a,.m2ts,.ts,.mov,.ac3,.eac3,.thd,.dts,.flac,.wav,.srt,.ass,.sup"
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (!f) return;
+            setErr(null); setPct(0);
+            try { onUploaded(await upload(f, setPct)); } catch (x: any) { setErr(x.message); }
+            setPct(null);
+          }} />
+      </label>
+      {pct !== null && <Bar value={pct} />}
+      {err && <span className="text-xs text-danger">{err}</span>}
+    </span>
   );
 }

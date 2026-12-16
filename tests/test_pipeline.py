@@ -35,6 +35,19 @@ def test_sync_finds_delay_cut_and_pal_speed(test_set, truth, tmp_path):
 
     em2, _ = build_edit_map(target, _decode(test_set, "english", tmp_path), str(tmp_path))
     assert em2.speed_name == "pal_to_film"
+    assert em2.speed_fix == "resample"  # old-style PAL: pitch went up with speed
+
+
+def test_pitch_corrected_pal_is_time_stretched(test_set, truth, tmp_path):
+    target = _decode(test_set, "hindi", tmp_path)
+    em, _ = build_edit_map(target, _decode(test_set, "german", tmp_path), str(tmp_path))
+    assert em.speed_name == "pal_to_film"
+    assert em.speed_fix == "timestretch"  # pitch was kept, so only the tempo is undone
+    assert len(em.segments) == 2
+    # German has Tamil's timing, so against Hindi it sees the same delay and cut.
+    # Time-stretching is not sample-exact, so allow 10 ms.
+    true_offset = -truth["hindi"]["delay_s"] * SR
+    assert any(abs(em.segments[0].offset - (true_offset - d)) <= 0.01 * SR for d in (0, 256))
 
 
 def _spec(test_set, tmp_path, **extra):

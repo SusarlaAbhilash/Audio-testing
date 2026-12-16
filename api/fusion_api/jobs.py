@@ -61,6 +61,8 @@ class Job:
             title = Path(self.payload.get("path", "")).name
         elif self.kind == "mux":
             title = Path(self.payload.get("output", "")).name
+        elif self.kind == "restore":
+            title = "Hybrid restoration · " + Path(self.payload.get("path", "")).name
         return {"id": self.id, "kind": self.kind, "title": title, "status": st.get("status"),
                 "progress": st.get("progress", 0.0), "created": json.loads(
                     (self.dir / "job.json").read_text(encoding="utf-8")).get("created")}
@@ -138,6 +140,30 @@ class JobManager:
         meta["state"] = job.simple_state
         (job.dir / "job.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
+    def _run_restore(self, job: Job, prog) -> tuple[list[dict], dict]:
+        """Hybrid mode, server side: restore an uploaded dialogue stem."""
+        from fusion_engine.audio.io import decode_track
+        from fusion_engine.encode import encode
+        from fusion_engine.mkvtools import inspect
+        from fusion_engine.restore import restore_dialogue
+
+        p = job.payload
+        info = inspect(p["path"])
+        t = info.audio()[0]
+        src = decode_track(p["path"], t.stream_index, str(job.dir / "dialogue.wav"), channels=t.channels or 1,
+                           channel_layout=t.channel_layout)
+        if src.layout != "1.0":
+            raise ValueError("Hybrid restoration expects a mono dialogue stem")
+        out = str(job.dir / "dialogue_restored.wav")
+        report = restore_dialogue(src, out, model=p.get("model", "audiosr-speech"), strength=p.get("strength", 0.5),
+                                  above_cutoff_only=p.get("above_cutoff_only", True),
+                                  on_progress=lambda pct, m: prog(pct * 0.95))
+        from fusion_engine.audio.io import DecodedTrack
+
+        files = encode(DecodedTrack.load(out), "flac", str(job.dir / "dialogue_restored"))
+        Path(p["path"]).unlink(missing_ok=True)  # the upload is no longer needed
+        return [{"kind": "restored", "file": files[0]}], report
+
     def _run_tool(self, job: Job) -> None:
         st = job.simple_state
         st.update(status="running", progress=0.0, error=None)
@@ -155,6 +181,8 @@ class JobManager:
             elif job.kind == "mux":
                 res = mux(MuxSpec.model_validate(job.payload), on_progress=prog)
                 st["outputs"] = [{"kind": "mkv", "file": res["output"]}]
+            elif job.kind == "restore":
+                st["outputs"], st["report"] = self._run_restore(job, prog)
             st.update(status="done", progress=100.0)
         except Exception as exc:
             st.update(status="failed", error={"code": getattr(exc, "code", "failed"), "message": str(exc),

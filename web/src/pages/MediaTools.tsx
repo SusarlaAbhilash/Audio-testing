@@ -1,14 +1,14 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, fileName, formatTime, MediaInfo, MuxTrack } from "../api";
-import { Card, FileBrowser, Icon, Notice, PageHeader, Segmented } from "../components/ui";
+import { Card, FileBrowser, Icon, Notice, PageHeader, Segmented, UploadButton } from "../components/ui";
 
 type Tab = "extract" | "combine" | "delay";
 type Item = MuxTrack & { type: string; codec: string; channels?: number | null };
 
 const TYPE_STYLE: Record<string, string> = { audio: "border-accent-deep text-accent", video: "", subtitles: "" };
 
-export default function MediaTools() {
+export default function MediaTools({ system }: { system: Record<string, any> | null }) {
   const nav = useNavigate();
   const [tab, setTab] = useState<Tab>("extract");
   const [info, setInfo] = useState<MediaInfo | null>(null);
@@ -21,6 +21,45 @@ export default function MediaTools() {
   const [busy, setBusy] = useState(false);
   const [drift, setDrift] = useState({ t1: 300, o1: 0, t2: 6900, o2: 0 });
   const [driftRes, setDriftRes] = useState<{ delay_ms: number; stretch: number } | null>(null);
+  const [syncing, setSyncing] = useState<number | null>(null);
+  const [notes, setNotes] = useState<Record<number, { tone: "ok" | "warn"; text: string }>>({});
+  const [pvAudio, setPvAudio] = useState<number>(-1);
+  const [pvStart, setPvStart] = useState(60);
+  const [pvUrl, setPvUrl] = useState<string | null>(null);
+  const [pvBusy, setPvBusy] = useState(false);
+
+  const videoItem = items.find((t) => t.type === "video");
+  const audioIdx = items.map((t, i) => (t.type === "audio" ? i : -1)).filter((i) => i >= 0);
+
+  /** Reference for auto-sync: an audio track from the video's file, else the first other audio track. */
+  function referenceFor(i: number): Item | undefined {
+    const others = items.filter((t, j) => j !== i && t.type === "audio");
+    return others.find((t) => videoItem && t.file === videoItem.file) ?? others[0];
+  }
+
+  async function autoSync(i: number) {
+    const ref = referenceFor(i);
+    if (!ref) return;
+    setSyncing(i); setErr(null);
+    try {
+      const r = await api.autoSync({ file: ref.file, id: ref.id }, { file: items[i].file, id: items[i].id });
+      setItems((cur) => cur.map((x, j) => (j === i ? { ...x, delay_ms: r.delay_ms } : x)));
+      setNotes((n) => ({ ...n, [i]: r.note ? { tone: "warn", text: r.note } : { tone: "ok", text: `Delay set to ${r.delay_ms} ms (matched against ${fileName(ref.file)} #${ref.id}, confidence ${Math.round(r.confidence * 100)}%).` } }));
+    } catch (e: any) { setErr(e.message); }
+    setSyncing(null);
+  }
+
+  async function runPreview() {
+    const ai = pvAudio >= 0 ? pvAudio : audioIdx[0];
+    if (!videoItem || ai === undefined) return;
+    const a = items[ai];
+    setPvBusy(true); setErr(null);
+    try {
+      if (pvUrl) URL.revokeObjectURL(pvUrl);
+      setPvUrl(await api.preview({ video: { file: videoItem.file, id: videoItem.id }, audio: { file: a.file, id: a.id }, start_s: pvStart, duration_s: 10, delay_ms: a.delay_ms }));
+    } catch (e: any) { setErr(e.message); }
+    setPvBusy(false);
+  }
 
   async function open(path: string) {
     setErr(null);
@@ -76,7 +115,7 @@ export default function MediaTools() {
       <div className="flex flex-wrap items-start gap-6">
         <Card className="min-w-0 flex-[999_1_600px]"
           title={info ? <span className="flex flex-col gap-1"><span>{fileName(info.file)}</span><span className="text-[12.5px] font-normal text-muted">{info.duration_s ? formatTime(info.duration_s) : ""} · {info.tracks.length} tracks · {info.container}</span></span> : "Open a file"}
-          actions={<button className="btn-ghost" onClick={() => setBrowse("open")}><Icon name="folder" />{info ? "Open another file" : "Open file"}</button>}>
+          actions={<div className="flex flex-wrap gap-2">{system?.server && <UploadButton label="Upload from this device" onUploaded={open} />}<button className="btn-ghost" onClick={() => setBrowse("open")}><Icon name="folder" />{info ? "Open another file" : system?.server ? "Files on the server" : "Open file"}</button></div>}>
           {!info && <Notice>Open an MKV, MP4 or M2TS file to see its tracks.</Notice>}
           {info && (
             <>
@@ -148,7 +187,14 @@ export default function MediaTools() {
                       <label className="flex items-center gap-1.5 text-xs text-muted">Delay
                         <input type="number" className="field !min-h-[38px] w-24" aria-label="Delay in ms" value={t.delay_ms} onChange={(e) => update(i, { delay_ms: Number(e.target.value) })} />ms</label>
                       {t.type !== "video" && <label className="flex items-center gap-1.5 text-xs text-muted"><input type="checkbox" className="h-4 w-4 accent-accent" checked={!!t.default} onChange={(e) => update(i, { default: e.target.checked })} />Default</label>}
+                      {t.type === "audio" && (
+                        <button className="btn-ghost !min-h-[38px] !px-3 !text-xs" disabled={syncing !== null || !referenceFor(i)} onClick={() => autoSync(i)}
+                          title={referenceFor(i) ? `Match against ${fileName(referenceFor(i)!.file)} #${referenceFor(i)!.id}` : "Add another audio track to match against"}>
+                          {syncing === i ? "Measuring…" : "Auto-sync delay"}
+                        </button>
+                      )}
                     </div>
+                    {notes[i] && <Notice tone={notes[i].tone}>{notes[i].text}</Notice>}
                   </li>
                 ))}
               </ol>
@@ -157,7 +203,24 @@ export default function MediaTools() {
                   <input className="field" value={output} onChange={(e) => setOutput(e.target.value)} />
                 </label>
               </div>
-              <p className="text-xs text-muted">A negative delay moves a track earlier; the app does this by delaying the other tracks, so nothing is cut.</p>
+              <p className="text-xs text-muted">A negative delay moves a track earlier; the app does this by delaying the other tracks, so nothing is cut. Auto-sync compares the first 10 minutes with a reference audio track (one from the video's file if there is one).</p>
+              {videoItem && audioIdx.length > 0 && (
+                <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-panel2 p-3.5">
+                  <span className="text-[13px] font-semibold">Check sync before creating</span>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <label className="label flex-1">Audio
+                      <select className="field !min-h-[40px]" value={pvAudio >= 0 ? pvAudio : audioIdx[0]} onChange={(e) => setPvAudio(Number(e.target.value))}>
+                        {audioIdx.map((i) => <option key={i} value={i}>{fileName(items[i].file)} #{items[i].id} {items[i].language ?? ""} · {items[i].delay_ms} ms</option>)}
+                      </select>
+                    </label>
+                    <label className="label w-28">Start (s)
+                      <input type="number" min={0} className="field !min-h-[40px]" value={pvStart} onChange={(e) => setPvStart(Number(e.target.value))} />
+                    </label>
+                    <button className="btn-ghost" disabled={pvBusy} onClick={runPreview}><Icon name="play" size={14} />{pvBusy ? "Rendering…" : "Preview 10 s"}</button>
+                  </div>
+                  {pvUrl && <video src={pvUrl} controls autoPlay className="w-full rounded-lg bg-black" />}
+                </div>
+              )}
               <button className="btn-primary !text-[15px]" disabled={!items.length || !output || busy} onClick={runCombine}>Create MKV</button>
             </Card>
           )}

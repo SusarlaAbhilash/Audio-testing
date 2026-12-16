@@ -53,6 +53,9 @@ class EditMap:
     speed_ratio: float
     speed_name: str
     segments: list[Segment] = field(default_factory=list)
+    # How a speed difference was corrected: "none", "resample" (pitch followed speed, as in a
+    # normal PAL speed-up) or "timestretch" (the source was sped up with its pitch kept).
+    speed_fix: str = "none"
 
     def save(self, path: str) -> None:
         Path(path).write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
@@ -419,6 +422,63 @@ def resample_speed(track: DecodedTrack, ratio: float, out_path: str, block_s: fl
     return out
 
 
+# ---------------------------------------------------------------- pitch-corrected speed changes
+
+def _log_spectrum(x: np.ndarray, sr: int = SR, f_lo: float = 100.0, f_hi: float = 8000.0,
+                  bins_per_octave: int = 96) -> np.ndarray:
+    """Long-term average spectrum on a fine log-frequency grid, with the broad slope removed."""
+    from scipy.signal import welch
+
+    f, p = welch(x, fs=sr, nperseg=16384, noverlap=8192)
+    n = int(np.log2(f_hi / f_lo) * bins_per_octave)
+    grid = f_lo * 2 ** (np.arange(n) / bins_per_octave)
+    db = 10 * np.log10(np.interp(grid, f, p) + 1e-20)
+    return db - np.convolve(db, np.ones(48) / 48, mode="same")  # keep the peaks (pitch), drop the tilt
+
+
+def pitch_was_kept(target: DecodedTrack, source: DecodedTrack, ratio: float, seconds: float = 60.0) -> bool:
+    """True if `source` was sped up or slowed down WITHOUT changing its pitch.
+
+    A normal PAL speed-up raises the pitch by the same 4%: the source's spectrum is then shifted
+    and matches the target only after resampling. A pitch-corrected source already matches the
+    target's spectrum as it is.
+    """
+    n = int(seconds * SR)
+    with AudioReader(target) as tr, AudioReader(source) as sr_:
+        t0 = max(0, tr.frames // 2 - n // 2)
+        s0 = max(0, int(t0 / ratio))
+        a = alignment_mix(tr.read(t0, n), tr.layout.channels)
+        b = alignment_mix(sr_.read(s0, int(n / ratio)), sr_.layout.channels)
+    if a.std() < 1e-5 or b.std() < 1e-5:
+        return False
+    lt = _log_spectrum(a)
+    as_is = _log_spectrum(b)
+    resampled = _log_spectrum(soxr.resample(b, SR, SR * ratio, quality="HQ"))
+    c_as_is = float(np.corrcoef(lt, as_is)[0, 1])
+    c_resampled = float(np.corrcoef(lt, resampled)[0, 1])
+    return c_as_is > c_resampled + 0.05
+
+
+def timestretch_speed(track: DecodedTrack, ratio: float, out_path: str) -> DecodedTrack:
+    """Change duration by `ratio` while keeping pitch (Rubber Band, else FFmpeg's atempo)."""
+    from .tools import ToolError, run
+
+    tempo = 1.0 / ratio
+    base = ["-hide_banner", "-nostdin", "-y", "-i", track.path]
+    tail = ["-c:a", "pcm_f32le", "-f", "wav", "-rf64", "auto", out_path]
+    try:
+        run("ffmpeg", [*base, "-af", f"rubberband=tempo={tempo:.9f}:transients=crisp:window=standard", *tail])
+    except ToolError:
+        run("ffmpeg", [*base, "-af", f"atempo={tempo:.9f}", *tail])
+    import soundfile as sf
+
+    frames = sf.info(out_path).frames
+    # FFmpeg keeps the decoded file's column order, so the same channel mapping applies.
+    out = DecodedTrack(out_path, track.layout, list(track.order), int(frames), track.source_file, track.stream_index)
+    out.save_meta()
+    return out
+
+
 def build_edit_map(
     target: DecodedTrack,
     source: DecodedTrack,
@@ -436,10 +496,18 @@ def build_edit_map(
     env_s = onset_envelope(low_rate_signal(source))
     prog(30, "Detecting speed")
     speed_name, ratio, _ = detect_speed(env_t, env_s)
+    speed_fix = "none"
     if ratio != 1.0:
-        prog(35, f"Correcting speed ({speed_name})")
         corrected = str(Path(work_dir) / (Path(source.path).stem + f"_speed{ratio:.5f}.wav"))
-        source = resample_speed(source, ratio, corrected, on_progress=lambda p: prog(35 + p * 0.3, "Correcting speed"))
+        if pitch_was_kept(target, source, ratio):
+            prog(35, f"Correcting speed ({speed_name}, pitch was kept: time-stretching)")
+            source = timestretch_speed(source, ratio, corrected)
+            speed_fix = "timestretch"
+        else:
+            prog(35, f"Correcting speed ({speed_name})")
+            source = resample_speed(source, ratio, corrected,
+                                    on_progress=lambda p: prog(35 + p * 0.3, "Correcting speed"))
+            speed_fix = "resample"
         env_s = onset_envelope(low_rate_signal(source))
     prog(70, "Measuring offsets")
     coarse, _ = xcorr_peak(env_t, env_s)
@@ -451,21 +519,28 @@ def build_edit_map(
     if not groups:
         groups = [(0, len(env_t), coarse, 0.0)]
     groups = refine_boundaries(env_t, env_s, groups)
+    # Second, finer pass (0.6 s windows every 20 ms) around each cut.
+    groups = refine_boundaries(env_t, env_s, groups, search=300, w=60, step=2)
     groups = find_gaps(env_t, env_s, groups)
     segments = []
     hop = SR // ENV_RATE
+    coherent = speed_fix != "timestretch"  # a time-stretched source is not sample-coherent
     with AudioReader(target) as tr, AudioReader(source) as sr_:
         for gi, (f0, f1, off_frames, conf) in enumerate(groups):
             s0, s1 = f0 * hop, min(target.frames, f1 * hop)
-            fine, spread = refine_offset(tr, sr_, s0, s1, off_frames * hop)
-            segments.append(Segment(int(s0), int(s1), float(fine), float(conf if spread < 2 else conf * 0.5)))
+            if coherent:
+                fine, spread = refine_offset(tr, sr_, s0, s1, off_frames * hop)
+                conf = conf if spread < 2 else conf * 0.5
+            else:
+                fine = float(off_frames * hop)
+            segments.append(Segment(int(s0), int(s1), float(fine), float(conf)))
             prog(75 + 20 * (gi + 1) / len(groups), "Refining offsets")
-        # Place each cut precisely where two segments touch.
+        # Place each cut precisely where two segments touch (needs sample-coherent audio).
         for i in range(1, len(segments)):
             a, b = segments[i - 1], segments[i]
-            if a.target_end == b.target_start:
+            if coherent and a.target_end == b.target_start:
                 cut = refine_boundary_fine(tr, sr_, b.target_start, a.offset, b.offset)
                 cut = int(np.clip(cut, a.target_start + SR, b.target_end - SR))
                 a.target_end = b.target_start = cut
-    em = EditMap(source.source_file, ratio, speed_name, segments)
+    em = EditMap(source.source_file, ratio, speed_name, segments, speed_fix)
     return em, source
