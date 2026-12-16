@@ -159,9 +159,14 @@ def main() -> None:
     ger = to_51(bed)
     ger[:, 2] += dialogue(n, 4)
     sf.write(out / "_ger_src.wav", ger.astype(np.float32), SR, subtype="FLOAT")
-    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(out / "_ger_src.wav"),
-                    "-af", f"rubberband=tempo={25.0 / (24000 / 1001):.9f}", "-c:a", "pcm_f32le",
-                    str(out / "_ger.wav")], check=True)
+    tempo = f"{25.0 / (24000 / 1001):.9f}"
+    for af in (f"rubberband=tempo={tempo}", f"atempo={tempo}"):  # some FFmpeg builds lack rubberband
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(out / "_ger_src.wav"),
+                            "-af", af, "-c:a", "pcm_f32le", str(out / "_ger.wav")])
+        if r.returncode == 0:
+            break
+    else:
+        raise SystemExit("FFmpeg could not time-stretch the German test track")
     encode(out / "_ger.wav", out / "movie_german.mkv",
            ["-c:a", "ac3", "-b:a", "448k", "-metadata:s:a:0", "language=ger"], "5.1(side)")
 

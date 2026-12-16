@@ -153,16 +153,28 @@ def _stretch(env: np.ndarray, ratio: float) -> np.ndarray:
 
 
 def detect_speed(env_t: np.ndarray, env_s: np.ndarray) -> tuple[str, float, float]:
+    # Compare a long middle chunk of the target to the stretched source.
+    L = min(len(env_t), 600 * ENV_RATE)
+    mid = max(0, len(env_t) // 2 - L // 2)
+    ref = env_t[mid : mid + L]
+
+    def score(ratio: float) -> float:
+        return xcorr_peak(ref, _stretch(env_s, ratio) if ratio != 1.0 else env_s)[1]
+
     best = ("same", 1.0, -1.0)
     for name, ratio in SPEED_CANDIDATES.items():
-        cand = _stretch(env_s, ratio) if ratio != 1.0 else env_s
-        # Compare a long middle chunk of the target to the stretched source.
-        L = min(len(env_t), 600 * ENV_RATE)
-        mid = max(0, len(env_t) // 2 - L // 2)
-        _, score = xcorr_peak(env_t[mid : mid + L], cand)
-        if score > best[2]:
-            best = (name, ratio, score)
-    return best
+        sc = score(ratio)
+        if sc > best[2]:
+            best = (name, ratio, sc)
+    if best[1] == 1.0:
+        return best
+    # Some candidates differ by only 0.1 % (PAL 25/23.976 vs 25/24), too little to tell apart on short or
+    # time-stretched material. Search finely around the winner and snap to the nearest named speed.
+    grid = best[1] * np.linspace(0.996, 1.004, 81)
+    sm = np.convolve([score(r) for r in grid], np.ones(5) / 5, mode="same")
+    fine = float(grid[2:-2][int(np.argmax(sm[2:-2]))])
+    name = min((n for n, r in SPEED_CANDIDATES.items() if r != 1.0), key=lambda n: abs(SPEED_CANDIDATES[n] - fine))
+    return name, SPEED_CANDIDATES[name], score(SPEED_CANDIDATES[name])
 
 
 def _xcorr_curve(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
