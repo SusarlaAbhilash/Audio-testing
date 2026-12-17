@@ -128,6 +128,12 @@ class Pipeline:
                 if result == "stop":
                     break
             self.state["status"] = "done"
+            if not self.spec.execution.keep_working_files:
+                self._save()
+                from .cleanup import cleanup_job_dir
+
+                freed = cleanup_job_dir(self.dir)
+                self.state.setdefault("data", {})["cleaned"] = {"bytes": freed}
         except JobCancelled:
             self.state["status"] = "cancelled"
         except (ToolError, RestoreUnavailable, ValueError, FileNotFoundError, RemoteError) as exc:

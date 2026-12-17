@@ -94,6 +94,17 @@ Both take an optional port (default 8765), e.g. `./scripts/start.sh 9000`.
 Sources released at PAL speed are corrected automatically, both the classic kind (pitch raised) and
 pitch-corrected releases (pitch kept), which are time-stretched back.
 
+### Disk space
+
+While a job runs, its folder under `jobs` holds uncompressed copies of every track: tens of GB for a film.
+When the job finishes these are deleted automatically (tick "Keep working files" on the New job page to keep
+them). The job page keeps working: its timeline, report and compare players read short clips from your original
+films and the finished file, so leave those where they are. For older jobs, press **Free disk space** on the
+job page. **Remove job** takes a job off the list; your finished files are never deleted.
+
+To keep working files off your system drive (or out of OneDrive), set `FUSION_JOBS_DIR`, e.g.
+`setx FUSION_JOBS_DIR "D:\AudioFusion\jobs"`, then restart the app.
+
 ### Output size
 
 A 640 kbps E-AC-3 track is compressed (lossy). To mix it, the app decodes it to plain audio; the result is then

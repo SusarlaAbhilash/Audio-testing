@@ -355,6 +355,17 @@ def delete_job(job_id: str) -> dict:
     return {"ok": True}
 
 
+@app.post("/api/v1/jobs/{job_id}/cleanup", dependencies=[api])
+def cleanup_job(job_id: str) -> dict:
+    """Free disk space: delete the job's working audio but keep its report, timeline and finished files."""
+    from fusion_engine.cleanup import cleanup_job_dir
+
+    job = _job(job_id)
+    if job.state().get("status") in ("running", "queued"):
+        raise HTTPException(409, {"code": "running", "message": "Wait for the job to finish first"})
+    return {"freed_bytes": cleanup_job_dir(job.dir)}
+
+
 @app.get("/api/v1/jobs/{job_id}/events", dependencies=[api])
 async def job_events(job_id: str, request: Request) -> StreamingResponse:
     job = _job(job_id)
@@ -404,7 +415,19 @@ def job_clip(job_id: str, source: str = Query("output"), start: float = 0.0, dur
     duration = float(np.clip(duration, 0.5, 30.0))
     s0, n = int(max(0.0, start) * SR), int(duration * SR)
     data = job.state().get("data", {})
-    if source == "output":
+    st = job.state()
+    if data.get("cleaned"):  # working audio removed: decode from the films and the finished file instead
+        from fusion_engine.cleanup import clip_from_files
+
+        try:
+            x = clip_from_files(st, source, max(0.0, start), duration)
+        except KeyError:
+            raise HTTPException(400, {"code": "bad_source", "message": f"Unknown source {source}"}) from None
+        except FileNotFoundError as exc:
+            raise HTTPException(404, {"code": "file_missing", "message": f"Cannot play this: {exc}"}) from exc
+        if x is None:
+            raise HTTPException(404, {"code": "not_in_source", "message": "This part is missing in that source"})
+    elif source == "output":
         track = DecodedTrack.load(str(job.dir / "final.wav"))
         with AudioReader(track) as r:
             x = _stereo(r.read(s0, n), r.layout)

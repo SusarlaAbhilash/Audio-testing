@@ -57,6 +57,7 @@ class ExecutionSpec(BaseModel):
     where: Where = "local"
     profile: Literal["auto", "laptop_cpu", "local_gpu", "server"] = "auto"
     work_dir: str | None = None
+    keep_working_files: bool = Field(default=False, description="Keep the decoded working audio (tens of GB per film)")
 
 
 class JobSpec(BaseModel):

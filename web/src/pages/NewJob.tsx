@@ -34,6 +34,7 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
   const [upmix, setUpmix] = useState<"reference_guided" | "generic">("reference_guided");
   const [muxInto, setMuxInto] = useState(true);
   const [keepOrig, setKeepOrig] = useState(false);
+  const [keepWork, setKeepWork] = useState(false);
   const [kbps, setKbps] = useState(640);
   const [outDir, setOutDir] = useState<string>("");
   const [restore, setRestore] = useState(false);
@@ -85,7 +86,7 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
       },
       separation: { enabled: separate, model: sepModel },
       quality_preset: "balanced",
-      execution: { where: restore && where === "hybrid" ? "hybrid" : system?.server ? "server" : "local", profile: "auto" },
+      execution: { where: restore && where === "hybrid" ? "hybrid" : system?.server ? "server" : "local", profile: "auto", keep_working_files: keepWork },
     };
     try { const { job_id } = await api.createJob(spec); nav(`/jobs/${job_id}`); }
     catch (e: any) { setErr(e.message); setBusy(false); }
@@ -212,6 +213,10 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
                 Keep the film's original audio tracks too (off: only the new track)
               </label>
             )}
+            <label className="flex min-h-[44px] items-center gap-3 text-sm text-soft">
+              <input type="checkbox" className="h-5 w-5 accent-accent" checked={keepWork} onChange={(e) => setKeepWork(e.target.checked)} />
+              Keep working files after the job (tens of GB per film; off: removed automatically, the job page still works)
+            </label>
             <div className="flex items-end gap-2">
               <label className="label flex-1">Save to (optional)
                 <input className="field" value={outDir} placeholder="Same folder as the dialogue film" onChange={(e) => setOutDir(e.target.value)} />

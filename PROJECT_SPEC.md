@@ -130,6 +130,7 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 │   ├── separate/__init__.py     public API of the separation module
 │   ├── separate/core.py         optional neural vocal separation (Separator)
 │   ├── remote.py                hybrid mode client (upload, restore on server, download)
+│   ├── cleanup.py               free disk space after a job; compare clips decoded from the films
 │   ├── mix.py                   final mix + loudness match
 │   ├── encode.py                FLAC / PCM / E-AC-3 / AC-3 / 7.1.4 stems
 │   ├── qc.py                    quality checks
@@ -613,6 +614,25 @@ FLAC, `RemoteClient.restore`, decode the result back to `dialogue_restored(.prev
 "server"`. If the server fails for a full film, warn "Hybrid AI restoration skipped: …" and finish with the
 plain dialogue.
 
+### 8.9c `cleanup.py` — free disk space
+
+A film's job folder holds float32 copies of every track, the aligned copies, stems and the final mix (≈ 50 GB
+for a 100-minute film with two 5.1 sources). When a job finishes with status `done` and
+`execution.keep_working_files` is false (default), `cleanup_job_dir(job_dir)` deletes every file in the folder
+with an audio suffix (`.wav .w64 .flac .raw .f32 .mka .ac3 .eac3 .thd`) that is not listed in `outputs`, and
+records `data.cleaned = {bytes}`. JSON files (state, edit maps, sidecars) and logs stay. Failed, cancelled
+and interrupted jobs keep their files so they can resume. `POST /jobs/{id}/cleanup` does the same for an older
+job.
+
+`GET /jobs/{id}/clip` then uses `clip_from_files(state, source, start, dur)`: `ffmpeg -ss <start> -t <dur> -i
+<file> -map <stream> -af aresample=48000[,speed] -ac 2 -f f32le -` (6-decimal times, both before `-i` so they
+count in source time; negative starts are padded with silence). `output` → the output of kind `audio`
+(else `mkv`, `0:a:0`); `original` → the dialogue film's stream; a donor → its own film: offset from its edit map
+at the clip's middle, `source_start = (start + offset/48000) / speed_ratio`, read `dur / speed_ratio`, then
+`asetrate=48000/ratio,aresample=48000` (resampled sources) or `rubberband=tempo=1/ratio` (fallback `atempo`) for
+time-stretched ones. Measured against the clips from the working files: same timing within 0.5 ms (MKV
+timestamps are in whole milliseconds), waveform correlation ≥ 0.95 (≈ 0.97 for time-stretched sources).
+
 ### 8.10 `mix.py`
 
 - `_stereo(x, layout)` uses `DOWNMIX_STEREO`.
@@ -801,7 +821,7 @@ the new MKV. The user's original files are never modified.
     "model": "mdx-voc-ft"          // "mdx-voc-ft" | "bs-roformer"
   },
   "quality_preset": "balanced",    // "fast" | "balanced" | "best" (reserved)
-  "execution": {"where": "local", "profile": "auto", "work_dir": null}
+  "execution": {"where": "local", "profile": "auto", "work_dir": null, "keep_working_files": false}
   // where: "local" | "server" | "hybrid" (hybrid = AI restoration on the configured server)
 }
 ```
@@ -857,6 +877,7 @@ Every path received from a client is resolved and must sit inside an allowed roo
 | GET `/system` | – | `hw.report()` + `tools`, `server`, `media_roots`, `version` |
 | GET `/fs/list` | `?path=` (none = list roots) | `{path, parent, entries: [{name, path, dir, size?}]}`; folders first; hidden entries skipped; files limited to media extensions (.mkv .mka .mp4 .m4a .m2ts .ts .mov .ac3 .eac3 .thd .dts .flac .wav .w64 .aac .opus .mp3 .srt .ass .sup) |
 | POST `/uploads` | multipart `file` | `{path, size}`; server mode only; streamed in 8 MB chunks; 413 above the limit; an existing name gets a `-<8 hex>` suffix (never overwritten) |
+| POST `/jobs/{id}/cleanup` | – | `{freed_bytes}`; 409 while running; deletes working audio, keeps report, edit maps and outputs |
 | POST `/remote/restore` | `{path, model, strength, above_cutoff_only}` | `{job_id}` (kind `restore`): hybrid server side; checks the model is installed first (422 `restore_unavailable`); the job restores the mono stem, outputs `{kind: "restored"}` FLAC and deletes the upload |
 | GET `/settings/remote` | – | `{configured, url}` (the token is never returned) |
 | PUT `/settings/remote` | `{url, token}` | tests `GET /system` on that server, then writes `<jobs dir>/remote.json`; empty url removes it; refused in server mode |

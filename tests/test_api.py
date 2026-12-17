@@ -1,6 +1,7 @@
 import os
 import shutil
 import time
+from pathlib import Path
 
 import pytest
 
@@ -135,3 +136,44 @@ def test_server_upload_restore_and_download(server, test_set, tmp_path):
     i = next(i for i, o in enumerate(st["outputs"]) if o["kind"] == "restored")
     f = server.get(f"/api/v1/jobs/{job}/file?index={i}", headers=h)
     assert f.status_code == 200 and f.content[:4] == b"fLaC"
+
+
+def test_cleanup_keeps_job_page_working(client, test_set, tmp_path):
+    """After the working audio is removed, compare clips come from the films and match the earlier ones."""
+    import io
+
+    import numpy as np
+    import soundfile as sf
+
+    spec = {"inputs": [{"file": str(test_set / "movie_hindi.mkv"), "track": 1, "role": "dialogue"},
+                       {"file": str(test_set / "movie_tamil.mkv"), "track": 1}],
+            "output": {"layout": "7.1", "codec": "flac", "output_dir": str(tmp_path / "out")},
+            "execution": {"keep_working_files": True}}
+    jid = client.post("/api/v1/jobs", json=spec).json()["job_id"]
+    end = time.time() + 600
+    while (st := client.get(f"/api/v1/jobs/{jid}").json()["state"])["status"] in ("queued", "running"):
+        assert time.time() < end
+        time.sleep(0.5)
+    assert st["status"] == "done", st["error"]
+    assert "cleaned" not in st["data"]  # kept, as asked
+
+    def clip(src):
+        r = client.get(f"/api/v1/jobs/{jid}/clip", params={"source": src, "start": 4, "duration": 3})
+        assert r.status_code == 200, r.text
+        return sf.read(io.BytesIO(r.content))[0]
+
+    before = {s: clip(s) for s in ("output", "original", "src1")}
+    r = client.post(f"/api/v1/jobs/{jid}/cleanup").json()
+    assert r["freed_bytes"] > 10_000_000
+    st = client.get(f"/api/v1/jobs/{jid}").json()["state"]
+    assert st["data"]["cleaned"]["bytes"] == r["freed_bytes"]
+    assert all(Path(o["file"]).exists() for o in st["outputs"])  # finished files untouched
+    for s, a in before.items():
+        b = clip(s)
+        n = min(len(a), len(b))
+        x, y = a[:n].mean(1), b[:n].mean(1)
+        # Seeking inside an MKV is exact only to its 1 ms timestamps, so allow up to 0.5 ms (24 samples).
+        lag = int(np.argmax(np.correlate(y, x[480:n - 480], "valid"))) - 480
+        assert abs(lag) <= 24, (s, lag)
+        c = float(np.corrcoef(x[480:n - 480], y[480 + lag:n - 480 + lag])[0, 1])
+        assert c > 0.95, (s, c)

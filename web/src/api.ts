@@ -32,7 +32,7 @@ export type JobSpec = {
   };
   separation: { enabled: boolean; model: "mdx-voc-ft" | "bs-roformer" };
   quality_preset: "fast" | "balanced" | "best";
-  execution: { where: "local" | "server" | "hybrid"; profile: "auto" };
+  execution: { where: "local" | "server" | "hybrid"; profile: "auto"; keep_working_files?: boolean };
 };
 
 export type MuxTrack = {
@@ -94,6 +94,7 @@ export const api = {
   cancel: (id: string) => call("POST", `/jobs/${id}/cancel`),
   resume: (id: string) => call("POST", `/jobs/${id}/resume`),
   remove: (id: string) => call("DELETE", `/jobs/${id}`),
+  cleanup: (id: string) => call<{ freed_bytes: number }>("POST", `/jobs/${id}/cleanup`),
   report: (id: string) => call<Record<string, any>>("GET", `/jobs/${id}/report`),
 };
 

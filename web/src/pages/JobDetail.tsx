@@ -15,6 +15,7 @@ export default function JobDetail() {
   const [state, setState] = useState<JobState | null>(null);
   const [report, setReport] = useState<Record<string, any> | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [freed, setFreed] = useState<number | null>(null);
   const [sel, setSel] = useState<{ start: number; end: number; channel: string } | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState<string | null>(null);
@@ -84,10 +85,19 @@ export default function JobDetail() {
           <div className="flex gap-2.5">
             {running && <button className="btn-danger" onClick={() => api.cancel(id)}>Cancel</button>}
             {kind === "fusion" && ["failed", "cancelled", "interrupted"].includes(status) && <button className="btn-primary" onClick={() => api.resume(id).then(refresh)}>Resume</button>}
-            {!running && <button className="btn-ghost" onClick={() => api.remove(id).then(() => nav("/jobs"))}>Delete working files</button>}
+            {kind === "fusion" && status === "done" && !(state?.data as any)?.cleaned && (
+              <button className="btn-ghost" onClick={() => api.cleanup(id).then((r) => { setFreed(r.freed_bytes); refresh(); }).catch((e) => setErr(e.message))}>Free disk space</button>
+            )}
+            {!running && <button className="btn-ghost" onClick={() => { if (window.confirm("Remove this job from the list? Your finished files are kept.")) api.remove(id).then(() => nav("/jobs")); }}>Remove job</button>}
           </div>
         } />
       {err && <Notice tone="error">{err}</Notice>}
+      {(() => {
+        const cleaned = (state?.data as any)?.cleaned as { bytes?: number } | undefined;
+        if (freed === null && !cleaned) return null;
+        const bytes = freed ?? cleaned?.bytes ?? 0;
+        return <Notice tone="ok">Working files removed{bytes ? ` (${(bytes / 1e9).toFixed(1)} GB freed)` : ""}. Compare clips are now read from your original films and the finished file, so keep those where they are.</Notice>;
+      })()}
       {state?.error && <Notice tone="error"><Icon name="alert" /><span><b>{state.error.message}</b>{state.error.stderr ? <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap text-xs opacity-80">{state.error.stderr}</pre> : null}</span></Notice>}
       {(state?.warnings ?? []).map((w) => <Notice key={w} tone="warn"><Icon name="alert" />{w}</Notice>)}
 
