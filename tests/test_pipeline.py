@@ -1,6 +1,7 @@
 import json
 import shutil
 
+import numpy as np
 import pytest
 import soundfile as sf
 
@@ -116,3 +117,31 @@ def test_resume_skips_finished_stages(test_set, tmp_path):
     Pipeline(_spec(test_set, tmp_path), job, on_event=seen.append).run()
     ran = {e["stage"] for e in seen if e["type"] == "stage" and e["status"] == "running"}
     assert ran == {"mux"}
+
+
+@pytest.mark.parametrize("film,expect_left", [("movie_hindi_panned.mkv", True), ("movie_hindi.mkv", False)])
+def test_dialogue_outside_centre_stays_in_its_channel(test_set, tmp_path, film, expect_left):
+    """The target's voice panned into the left channel (4-12 s, L 0.6 / C 0.8) comes out in the left channel
+    at that level; a film with all dialogue in the centre gets nothing outside it."""
+    import soundfile as sf
+
+    spec = JobSpec.model_validate({
+        "inputs": [{"file": str(test_set / film), "track": 1, "role": "dialogue"},
+                   {"file": str(test_set / "movie_tamil.mkv"), "track": 1}],
+        "output": {"layout": "5.1", "codec": "flac", "output_dir": str(tmp_path / "out")},
+        "execution": {"keep_working_files": True}})
+    st = Pipeline(spec, tmp_path / "job").run()
+    assert st["status"] == "done", st["error"]
+    side = sf.read(tmp_path / "job" / "dialogue_sides.wav", dtype="float32", always_2d=True)[0]
+    dia = sf.read(tmp_path / "job" / "dialogue.wav", dtype="float32", always_2d=True)[0][:, 0]
+
+    def level(a, b, ch=0):
+        s0, s1 = int((a + 0.25) * SR), int((b + 0.25) * SR)  # the Hindi track starts 250 ms late
+        return float(np.sqrt(np.mean(side[s0:s1, ch] ** 2)) / (np.sqrt(np.mean(dia[s0:s1] ** 2)) + 1e-12))
+
+    if expect_left:
+        assert level(5, 11) == pytest.approx(0.75, abs=0.12)
+    else:
+        assert level(5, 11) < 0.02
+    assert level(1, 3.5) < 0.02  # not panned there
+    assert max(level(0, 14, ch) for ch in (1, 4, 5)) < 0.02  # right and surrounds: no voice

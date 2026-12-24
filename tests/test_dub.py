@@ -7,7 +7,7 @@ import os
 import numpy as np
 import pytest
 import soundfile as sf
-from dub_fakes import LINES, FakeBackends, FakeVoice, RangeASR, band, estimate_f0, make_film
+from dub_fakes import CH, LINES, FakeBackends, FakeVoice, RangeASR, band, estimate_f0, make_film
 
 from fusion_engine.audio.io import SR
 from fusion_engine.dub.audio import active_rms, plan_length
@@ -24,7 +24,7 @@ def film(tmp_path_factory):
 
 
 def _spec(mkv, out, **kw):
-    base = {"input": {"file": str(mkv), "track": 1}, "dialogue_channels": "all_front",
+    base = {"input": {"file": str(mkv), "track": 1},
             "output": {"codec": "flac", "output_dir": str(out)}, "keep_working_files": True}
     base.update(kw)
     return DubSpec.model_validate(base)
@@ -57,21 +57,27 @@ def test_full_dub_keeps_effects_voices_and_channels(film, tmp_path):
                                                               "mux_into": str(mkv)})
     st = DubPipeline(spec, tmp_path / "job", backends=FakeBackends()).run()
     assert st["status"] == "done", st["error"]
+    assert st["data"]["dialogue_channels"] == ["L", "R", "C", "SL", "SR"]  # every channel but LFE
     kinds = {o["kind"] for o in st["outputs"]}
     assert {"audio", "mkv", "subtitles", "stem_me", "stem_telugu_dialogue"} <= kinds
     lines = load_lines(tmp_path / "job")
     assert [(ln.start, ln.end) for ln in lines] == [(a, b) for a, b, _, _ in LINES]  # numbered, original times
     assert [ln.speaker for ln in lines] == ["S1", "S2", "S1", "S2", "S1", "S2"]  # told apart by voice
     y = sf.read(tmp_path / "job" / "final.wav", dtype="float32")[0]
-    for c in (3, 4, 5):  # LFE and surrounds: no dialogue there, so exactly the original
-        assert np.abs(x[:, c] - y[:, c]).max() < 1e-5
-    for ln, (a, b, f0, _g) in zip(lines, LINES, strict=True):
+    assert np.abs(x[:, 3] - y[:, 3]).max() < 1e-5  # LFE untouched
+    # outside the dubbed lines (and their 0.1 s margins) every channel is exactly the original
+    outside = np.ones(len(x), bool)
+    for ln in lines:
+        outside[int((ln.start - 0.15) * SR):int((max(ln.end, ln.start + ln.fit["final_s"]) + 0.15) * SR)] = False
+    assert np.abs(x[outside] - y[outside]).max() < 1e-5
+    for ln, (a, b, f0, g) in zip(lines, LINES, strict=True):
         t = y[_sl(ln.start, ln.start + ln.fit["final_s"])]
-        assert estimate_f0(band(t[:, 2])) == pytest.approx(f0, rel=0.05)  # the same actor's voice
-        for c in (0, 2):  # same channels, same level
+        main = int(np.argmax(g))
+        assert estimate_f0(band(t[:, main])) == pytest.approx(f0, rel=0.05)  # the same actor's voice
+        for c in (0, 1, 2, 4, 5):  # each voice back in its own channels at its own level, nowhere else
             orig = active_rms(band(x[_sl(a, b), c]))
             dub = active_rms(band(t[:, c]))
-            assert dub == pytest.approx(orig, rel=0.1, abs=2e-3), (ln.id, c)
+            assert dub == pytest.approx(orig, rel=0.1, abs=3e-3), (ln.id, CH[c], orig, dub)
     # after a short Telugu line ends, the original voice is gone too (line 2: 7.0-9.5 s)
     ln2 = lines[1]
     after = y[_sl(ln2.start + ln2.fit["final_s"] + 0.05, 9.45), 2]
@@ -89,12 +95,16 @@ def test_review_pause_edit_and_rebuild(film, tmp_path):
     lines = load_lines(tmp_path / "job")
     assert all(ln.telugu for ln in lines)
     lines[2].telugu, lines[2].edited = "ఇది నేను మార్చిన వాక్యం.", True
+    lines[0].keep_original = True  # e.g. a song: not dubbed, left exactly as it was
     save_lines(tmp_path / "job", lines)
     p.mark_for_rebuild()
     FakeVoice.calls = []
     st = DubPipeline(spec, tmp_path / "job", backends=FakeBackends()).run()
     assert st["status"] == "done", st["error"]
-    assert len(FakeVoice.calls) == len(LINES)
+    assert len(FakeVoice.calls) == len(LINES) - 1
+    y = sf.read(tmp_path / "job" / "final.wav", dtype="float32")[0]
+    x = sf.read(d / "film.wav", dtype="float32")[0]
+    assert np.abs(x[_sl(1.5, 5.5)] - y[_sl(1.5, 5.5)]).max() < 1e-5  # the kept line is the original
     # a second edit re-voices only that line
     lines = load_lines(tmp_path / "job")
     lines[4].telugu, lines[4].edited = "ఇంకో మార్పు, ఇది కూడా.", True
@@ -167,7 +177,7 @@ def test_dub_api_review_edit_apply_cleanup(film, tmp_path, monkeypatch):
     # finished jobs clean up by themselves, keeping what later edits need
     assert st["data"]["cleaned"]["bytes"] > 1_000_000
     job_dir = tmp_path / "jobs" / jid
-    assert (job_dir / "me.flac").exists() and not (job_dir / "src.wav").exists()
+    assert (job_dir / "dialogue.flac").exists() and not (job_dir / "src.wav").exists()
     assert len(list((job_dir / "voices").glob("*.wav"))) == len(LINES)
     assert c.post(f"/api/v1/jobs/{jid}/cleanup").json()["freed_bytes"] >= 0
     assert c.get(f"/api/v1/jobs/{jid}/lines/3/audio", params={"which": "original"}).status_code == 200

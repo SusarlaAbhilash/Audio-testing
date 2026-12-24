@@ -55,8 +55,10 @@ class DubSpec(BaseModel):
     range: DubRange | None = None
     models: DubModels = DubModels()
     fit: DubFit = DubFit()
-    dialogue_channels: Literal["auto", "centre", "all_front"] = Field(
-        "auto", description="Where to look for dialogue: auto = centre for 5.1/7.1, left+right for stereo")
+    dialogue_channels: Literal["all", "centre", "all_front", "auto"] = Field(
+        "all", description="Where to look for voices: all = every channel except LFE (each Telugu line goes back "
+                           "into exactly the channels its original voice was in); centre = centre only (faster); "
+                           "all_front = L, R and C. 'auto' is the same as 'all'.")
     output: DubOutput = DubOutput()
     keep_working_files: bool = False
 

@@ -24,13 +24,13 @@ export type DubSpec = {
   range?: { start_s: number; end_s: number | null } | null;
   models: { asr: "small" | "medium" | "large-v3-turbo" | "large-v3"; translation: "indictrans2-dist" | "indictrans2-1b"; tts: "indicf5"; separation: "mdx-voc-ft" | "bs-roformer" };
   fit: { max_speedup: number; max_slowdown: number; overflow_s: number };
-  dialogue_channels: "auto" | "centre" | "all_front";
+  dialogue_channels: "all" | "centre" | "all_front" | "auto";
   output: { codec: "flac" | "pcm" | "eac3" | "ac3"; bitrate_kbps?: number | null; mux_into?: string | null; keep_original_audio: boolean; output_dir?: string | null; keep_stems: boolean };
   keep_working_files: boolean;
 };
 export type DubLine = {
   id: number; start: number; end: number; duration: number; source: string; speaker: string; telugu: string;
-  candidates: string[]; edited: boolean; status: string; fit: { target_s?: number; final_s?: number; speed?: number; note?: string };
+  candidates: string[]; edited: boolean; keep_original: boolean; status: string; fit: { target_s?: number; final_s?: number; speed?: number; note?: string };
   levels: number[]; error: string;
 };
 export type DubLines = { status: string; language: string | null; speakers: Record<string, { name: string; lines: number; seconds: number }>; lines: DubLine[]; layout: string | null; dialogue_channels: string[] };
@@ -109,7 +109,7 @@ export const api = {
   dubCheck: () => call<{ missing: string[]; device: string; install: string }>("GET", "/dub/check"),
   createDub: (spec: DubSpec) => call<{ job_id: string }>("POST", "/dub", spec),
   dubLines: (id: string) => call<DubLines>("GET", `/jobs/${id}/lines`),
-  editLine: (id: string, line: number, body: { telugu?: string; speaker?: string; start?: number; end?: number }) => call<DubLine>("PATCH", `/jobs/${id}/lines/${line}`, body),
+  editLine: (id: string, line: number, body: { telugu?: string; speaker?: string; start?: number; end?: number; keep_original?: boolean }) => call<DubLine>("PATCH", `/jobs/${id}/lines/${line}`, body),
   editSpeaker: (id: string, sid: string, name: string) => call<{ name: string }>("PATCH", `/jobs/${id}/speakers/${sid}`, { name }),
   applyDub: (id: string) => call<{ ok: boolean }>("POST", `/jobs/${id}/apply`),
   createJob: (spec: JobSpec) => call<{ job_id: string }>("POST", "/jobs", spec),

@@ -30,16 +30,21 @@ def loudness(track: DecodedTrack, probes: int = 60, seconds: float = 3.0) -> flo
 
 
 def mix(bed: DecodedTrack, dialogue: DecodedTrack, target: DecodedTrack, out_path: str, *,
-        block_s: float = 20.0, on_progress: Callable[[float, str], None] | None = None) -> dict:
+        block_s: float = 20.0, on_progress: Callable[[float, str], None] | None = None,
+        sides: DecodedTrack | None = None) -> dict:
+    """bed + centre dialogue (+ dialogue found in other channels, same channels), loudness matched."""
     layout = LAYOUTS[bed.layout]
     n = int(block_s * SR)
     tmp = out_path + ".unlevelled.wav"
     peak = 0.0
+    rs = AudioReader(sides) if sides is not None else None
     with AudioReader(bed) as rb, AudioReader(dialogue) as rd, AudioWriter(tmp, layout.count) as w:
         for s in range(0, rb.frames, n):
             k = min(n, rb.frames - s)
             x = rb.read(s, k)
             d = rd.read(s, k)[:, 0]
+            if rs is not None:
+                x = x + rs.read(s, k)
             if layout.has("C"):
                 x[:, layout.index("C")] += d
             else:
@@ -49,6 +54,8 @@ def mix(bed: DecodedTrack, dialogue: DecodedTrack, target: DecodedTrack, out_pat
             w.write(x)
             if on_progress:
                 on_progress(min(50.0, (s + k) / rb.frames * 50), "Mixing")
+    if rs is not None:
+        rs.close()
     mixed = write_meta_for(tmp, layout.name, bed.frames)
     l_target, l_mix = loudness(target), loudness(mixed)
     gain_db = (l_target - l_mix) if np.isfinite(l_target) and np.isfinite(l_mix) else 0.0

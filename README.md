@@ -128,7 +128,10 @@ transcribed and cut into numbered lines with their start and end times; lines ar
 each line is translated into Telugu (the version that best fits the line's time is chosen) and spoken in
 that actor's own voice, cloned from the film; each Telugu line is fitted to start and end where the
 original did, matched in tone and level, and put back into the same channels (for example 5.1 centre, or
-left and centre if the voice was panned). Music and effects are not touched. You get the Telugu track,
+left and centre if the voice was panned, a surround, or only the right channel for an off-screen voice).
+Voices are looked for in every channel except LFE ("Centre only" is a faster option). The original voice is
+removed only while a line is dubbed, so music, effects, LFE, background voices and songs stay exactly as
+they were. Tick **Keep original** on any line (for example a song) to leave it undubbed. You get the Telugu track,
 stems, a Telugu subtitle file and, if you like, an MKV copy of the film with the Telugu track.
 
 Install once: `pip install -r requirements-dub.txt` (inside `.venv`). The models (about 3 GB) download the

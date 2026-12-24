@@ -21,23 +21,36 @@ FADE_S = 1.0
 
 
 def dialogue_channel_names(layout: str, mode: str) -> list[str]:
+    """Channels searched for voices. Default: every channel except LFE."""
     chans = LAYOUTS[layout].channels
     if layout == "1.0":
         return ["C"]
     if layout == "2.0":
         return ["L", "R"]
+    if mode == "centre":
+        return ["C"]
     if mode == "all_front":
         return [c for c in ("L", "R", "C") if c in chans]
-    return ["C"]
+    return [c for c in chans if c != "LFE"]
 
 
-def split_dialogue(track: DecodedTrack, separator, channels: list[str], out_dialogue: str, out_me: str,
+VOICE_GATE = 0.1  # a channel carries a line's voice if its level is at least this share of the loudest channel's
+
+
+def voice_channels(levels: np.ndarray) -> np.ndarray:
+    """Levels with the channels that only hold separation leftovers set to 0."""
+    lv = np.asarray(levels, dtype=np.float32).copy()
+    if lv.size and lv.max() > 0:
+        lv[lv < VOICE_GATE * lv.max()] = 0.0
+    return lv
+
+
+def split_dialogue(track: DecodedTrack, separator, channels: list[str], out_dialogue: str,
                    start_s: float = 0.0, end_s: float | None = None,
                    on_progress: Callable[[float], None] | None = None,
-                   cancelled: Callable[[], bool] | None = None) -> tuple[DecodedTrack, DecodedTrack]:
-    """Write a dialogue track (voice only, in the given channels) and a music-and-effects track
-    (everything else, all channels) with dialogue + M&E = original exactly. Outside [start_s, end_s]
-    nothing is separated: the original stays in M&E (and is not dubbed)."""
+                   cancelled: Callable[[], bool] | None = None) -> DecodedTrack:
+    """Write the separated voice of the given channels (other channels and outside [start_s, end_s]: 0).
+    The music-and-effects track is made later, by removing this voice only where a line is dubbed."""
     lay = LAYOUTS[track.layout]
     idx = [lay.index(c) for c in channels]
     n_total = track.frames
@@ -45,7 +58,7 @@ def split_dialogue(track: DecodedTrack, separator, channels: list[str], out_dial
     s1 = n_total if end_s is None else min(n_total, int(end_s * SR))
     chunk, fade = int(CHUNK_S * SR), int(FADE_S * SR)
     ramp = np.linspace(0, 1, fade, dtype=np.float32)
-    with AudioReader(track) as rd, AudioWriter(out_dialogue, lay.count) as wd, AudioWriter(out_me, lay.count) as wm:
+    with AudioReader(track) as rd, AudioWriter(out_dialogue, lay.count) as wd:
         pos, carry = 0, None  # carry: separated voice of the overlap region from the previous chunk
         block = 10 * SR
         while pos < n_total:
@@ -53,9 +66,7 @@ def split_dialogue(track: DecodedTrack, separator, channels: list[str], out_dial
                 raise InterruptedError("Cancelled")
             if pos < s0 or pos >= s1:  # outside the range: copy through
                 n = min(block, (s0 - pos) if pos < s0 else n_total - pos)
-                x = rd.read(pos, n)
-                wd.write(np.zeros_like(x))
-                wm.write(x)
+                wd.write(np.zeros((n, lay.count), np.float32))
                 pos += n
                 continue
             n = min(chunk, s1 - pos)
@@ -68,14 +79,11 @@ def split_dialogue(track: DecodedTrack, separator, channels: list[str], out_dial
                 k = min(fade, len(voice))
                 voice[:k, idx] = carry[:k] * (1 - ramp[:k, None]) + voice[:k, idx] * ramp[:k, None]
             carry = voice[n:, idx].copy() if len(voice) > n else None
-            v_out = voice[:n]
-            wd.write(v_out)
-            wm.write(x[:n] - v_out)
+            wd.write(voice[:n])
             pos += n
             if on_progress:
                 on_progress((pos - s0) / max(1, s1 - s0) * 100)
-    return (write_meta_for(out_dialogue, track.layout, n_total, track.source_file, track.stream_index),
-            write_meta_for(out_me, track.layout, n_total, track.source_file, track.stream_index))
+    return write_meta_for(out_dialogue, track.layout, n_total, track.source_file, track.stream_index)
 
 
 def mono_mix(x: np.ndarray, idx: list[int]) -> np.ndarray:
@@ -207,18 +215,48 @@ def render_line(voice: np.ndarray, levels: np.ndarray) -> np.ndarray:
     return unit[:, None] * levels[None, :]
 
 
-def mix_lines(me: DecodedTrack, placed: list[tuple[int, np.ndarray]], out_path: str,
-              on_progress: Callable[[float], None] | None = None) -> DecodedTrack:
-    """Final track = music and effects + every placed Telugu line (start sample, multichannel audio)."""
-    lay = LAYOUTS[me.layout]
+REMOVE_PAD_S = 0.1  # the original voice is removed from a little before to a little after each dubbed line
+REMOVE_FADE_S = 0.04
+
+
+def removal_mask(windows: list[tuple[float, float, np.ndarray]], pos: int, n: int, channels: int) -> np.ndarray:
+    """(n, channels) weights 0..1: how much of the separated original voice to remove at each sample.
+    `windows`: (start_s, end_s, per-channel 0/1) of every dubbed line."""
+    m = np.zeros((n, channels), np.float32)
+    fade = int(REMOVE_FADE_S * SR)
+    for a_s, b_s, chans in windows:
+        a = int((a_s - REMOVE_PAD_S) * SR) - pos
+        b = int((b_s + REMOVE_PAD_S) * SR) - pos
+        if b <= 0 or a >= n:
+            continue
+        t = np.arange(max(0, a), min(n, b))
+        w = np.minimum(1.0, np.minimum((t - a) / max(1, fade), (b - t) / max(1, fade))).astype(np.float32)
+        m[t] = np.maximum(m[t], w[:, None] * chans[None, :])
+    return m
+
+
+def build_soundtrack(src: DecodedTrack, dialogue: DecodedTrack, windows: list[tuple[float, float, np.ndarray]],
+                     placed: list[tuple[int, np.ndarray]], out_final: str, out_me: str | None = None,
+                     out_telugu: str | None = None,
+                     on_progress: Callable[[float], None] | None = None) -> DecodedTrack:
+    """final = original - (original voice where a line is dubbed, in that line's channels) + Telugu lines.
+    Everything else - music, effects, LFE, background voices, songs, undubbed parts - is the original."""
+    lay = LAYOUTS[src.layout]
     placed = sorted(placed, key=lambda p: p[0])
     block = 10 * SR
     j = 0
     active: list[tuple[int, np.ndarray]] = []
-    with AudioReader(me) as rd, AudioWriter(out_path, lay.count) as w:
-        for pos in range(0, me.frames, block):
-            n = min(block, me.frames - pos)
-            x = rd.read(pos, n).copy()
+    wm = AudioWriter(out_me, lay.count) if out_me else None
+    wt = AudioWriter(out_telugu, lay.count) if out_telugu else None
+    with AudioReader(src) as rs, AudioReader(dialogue) as rd, AudioWriter(out_final, lay.count) as w:
+        for pos in range(0, src.frames, block):
+            n = min(block, src.frames - pos)
+            x = rs.read(pos, n).copy()
+            if windows:
+                x -= removal_mask(windows, pos, n, lay.count) * rd.read(pos, n)
+            if wm is not None:
+                wm.write(x)
+            tel = np.zeros_like(x) if wt is not None else None
             while j < len(placed) and placed[j][0] < pos + n:
                 active.append(placed[j])
                 j += 1
@@ -227,13 +265,21 @@ def mix_lines(me: DecodedTrack, placed: list[tuple[int, np.ndarray]], out_path: 
                 a0, a1 = max(st, pos), min(st + len(a), pos + n)
                 if a1 > a0:
                     x[a0 - pos:a1 - pos] += a[a0 - st:a1 - st]
+                    if tel is not None:
+                        tel[a0 - pos:a1 - pos] += a[a0 - st:a1 - st]
                 if st + len(a) > pos + n:
                     keep.append((st, a))
             active = keep
+            if wt is not None:
+                wt.write(tel)
             peak = float(np.abs(x).max()) if len(x) else 0.0
             if peak > 0.999:  # a loud line over a loud scene: soft-limit rather than clip
                 x = np.tanh(x)
             w.write(x)
             if on_progress:
-                on_progress((pos + n) / me.frames * 100)
-    return write_meta_for(out_path, me.layout, me.frames, me.source_file, me.stream_index)
+                on_progress((pos + n) / src.frames * 100)
+    for wr, path in ((wm, out_me), (wt, out_telugu)):
+        if wr is not None:
+            wr.close()
+            write_meta_for(path, src.layout, src.frames)
+    return write_meta_for(out_final, src.layout, src.frames, src.source_file, src.stream_index)

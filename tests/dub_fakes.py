@@ -17,13 +17,14 @@ from fusion_engine.audio.io import SR
 from fusion_engine.dub.backends import Segment, SpeakerModel, Word
 from fusion_engine.dub.pipeline import Backends
 
-LINES = [  # start, end, speaker f0, channel gains (L, R, C)
-    (2.0, 5.0, 120, (0, 0, 1.0)),
-    (7.0, 9.5, 220, (0, 0, 1.0)),
-    (12.0, 14.5, 120, (0, 0, 1.0)),
-    (17.0, 21.0, 220, (0.5, 0, 0.7)),  # panned between left and centre
-    (25.0, 28.0, 120, (0, 0, 1.0)),
-    (31.0, 33.0, 220, (0, 0, 1.0)),
+CH = ("L", "R", "C", "LFE", "SL", "SR")
+LINES = [  # start, end, speaker f0, channel gains (L, R, C, LFE, SL, SR)
+    (2.0, 5.0, 120, (0, 0, 1.0, 0, 0, 0)),
+    (7.0, 9.5, 220, (0, 0, 1.0, 0, 0, 0)),
+    (12.0, 14.5, 120, (0, 0, 1.0, 0, 0, 0)),
+    (17.0, 21.0, 220, (0.5, 0, 0.7, 0, 0, 0)),  # panned between left and centre
+    (25.0, 28.0, 120, (0, 0, 0.5, 0, 0.6, 0)),  # partly in the left surround
+    (31.0, 33.0, 220, (0, 0.8, 0, 0, 0, 0)),  # off-screen: only in the right channel
 ]
 DUR = 40.0
 
@@ -59,7 +60,7 @@ def make_film(folder: Path) -> tuple[Path, np.ndarray, np.ndarray]:
         fade = int(0.02 * SR)
         v[:fade] *= np.linspace(0, 1, fade)
         v[-fade:] *= np.linspace(1, 0, fade)
-        for c, gc in zip((0, 1, 2), g, strict=True):
+        for c, gc in enumerate(g):
             dlg[s0:s1, c] += gc * v
     wav = folder / "film.wav"
     sf.write(wav, me + dlg, SR, subtype="FLOAT")

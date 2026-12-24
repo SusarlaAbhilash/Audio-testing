@@ -30,6 +30,7 @@ class Line:
     telugu: str = ""
     candidates: list[str] = field(default_factory=list)
     edited: bool = False  # the Telugu was typed by the user: never replaced automatically
+    keep_original: bool = False  # not dubbed: the original voice stays (songs, chants, lines left as they are)
     status: str = "new"  # new | translated | voiced | failed
     fit: dict = field(default_factory=dict)
     levels: list[float] = field(default_factory=list)  # original dialogue level per channel

@@ -348,6 +348,10 @@ class Pipeline:
         with AudioReader(DecodedTrack.load(str(self.dir / "dialogue_restored_preview.wav"))) as rr:
             d_rest = rr.read(0, n)[:, 0]
         ci = layout.index("C") if layout.has("C") else 0
+        sides = self.dir / "dialogue_sides.wav"
+        if Path(str(sides) + ".json").exists():
+            with AudioReader(DecodedTrack.load(str(sides))) as rs:
+                x = x + rs.read(s0, n)
         for name, d in (("preview_original", d_plain), ("preview_restored", d_rest)):
             y = x.copy()
             y[:, ci] += d
@@ -364,8 +368,10 @@ class Pipeline:
         restored = self.dir / "dialogue_restored.wav"
         dia_path = str(restored) if restored.exists() and self.spec.dialogue_restoration.enabled else str(
             self.dir / "dialogue.wav")
+        sides = self.dir / "dialogue_sides.wav"
         rep = mix(DecodedTrack.load(str(self.dir / "bed.wav")), DecodedTrack.load(dia_path), target.track,
-                  str(self.dir / "final.wav"), on_progress=lambda p, m: self._emit("mix", progress=p, message=m))
+                  str(self.dir / "final.wav"), on_progress=lambda p, m: self._emit("mix", progress=p, message=m),
+                  sides=DecodedTrack.load(str(sides)) if Path(str(sides) + ".json").exists() else None)
         self.state["data"]["mix"] = rep
 
     def _out_dir(self) -> Path:
@@ -391,10 +397,13 @@ class Pipeline:
         if self.spec.output.keep_stems:
             stem_dir = Path(self._out_base() + "_stems")
             stem_dir.mkdir(parents=True, exist_ok=True)
-            for name in ("bed", "dialogue"):
+            rb = json.loads((self.dir / "rebuild_report.json").read_text(encoding="utf-8"))
+            names = ["bed", "dialogue"] + (["dialogue_sides"] if rb.get("side_dialogue_seconds") else [])
+            for name in names:
                 src = DecodedTrack.load(str(self.dir / f"{name}.wav"))
                 fmt = "flac" if LAYOUTS[src.layout].count <= 8 else "pcm"  # FLAC holds at most 8 channels
-                files = encode(src, fmt, str(stem_dir / ("ME bed" if name == "bed" else "dialogue")))
+                label = {"bed": "ME bed", "dialogue": "dialogue", "dialogue_sides": "dialogue other channels"}[name]
+                files = encode(src, fmt, str(stem_dir / label))
                 self.state["outputs"] += [{"kind": f"stem_{name}", "file": f} for f in files]
 
     def _stage_qc(self) -> None:

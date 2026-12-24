@@ -3,6 +3,13 @@ import { api, clock, DubLine, DubLines as DubLinesData, lineAudioUrl } from "../
 import { Card, Icon, Notice } from "./ui";
 
 const COLORS = ["#34D3BE", "#5B8DEF", "#C084FC", "#F59E0B", "#F472B6", "#A3E635", "#FB7185", "#38BDF8"];
+const LAYOUT_CHANNELS: Record<string, string[]> = {
+  "1.0": ["C"], "2.0": ["L", "R"], "5.1": ["L", "R", "C", "LFE", "SL", "SR"],
+  "7.1": ["L", "R", "C", "LFE", "BL", "BR", "SL", "SR"],
+  "7.1.4": ["L", "R", "C", "LFE", "BL", "BR", "SL", "SR", "TFL", "TFR", "TBL", "TBR"],
+};
+const channelNames = (layout: string) => LAYOUT_CHANNELS[layout] ?? [];
+
 const NOTE: Record<string, { text: string; cls: string }> = {
   too_long: { text: "Too long: shorten the Telugu", cls: "text-danger" },
   short: { text: "Shorter than the original", cls: "text-amber" },
@@ -65,6 +72,14 @@ export default function DubLines({ jobId, status, onApplied }: { jobId: string; 
     } catch (e: any) { setErr(e.message); }
   }
 
+  async function setKeep(l: DubLine, keep: boolean) {
+    try {
+      const upd = await api.editLine(jobId, l.id, { keep_original: keep });
+      setData((d) => d && { ...d, lines: d.lines.map((x) => (x.id === l.id ? upd : x)) });
+      setChanged(true);
+    } catch (e: any) { setErr(e.message); }
+  }
+
   async function rename(sid: string, name: string) {
     try {
       await api.editSpeaker(jobId, sid, name);
@@ -119,7 +134,10 @@ export default function DubLines({ jobId, status, onApplied }: { jobId: string; 
       <audio ref={audio} onEnded={() => setPlaying(null)} className="hidden" />
       <ol className="flex flex-col gap-2">
         {shown.map((l) => {
-          const note = l.status === "failed" ? { text: l.error || "Not voiced", cls: "text-danger" } : l.fit?.note ? NOTE[l.fit.note] : null;
+          const note = l.keep_original ? { text: "Kept in the original language", cls: "text-soft" }
+            : l.status === "failed" ? { text: (l.error || "Not voiced") + " · original voice kept", cls: "text-danger" }
+            : l.fit?.note ? NOTE[l.fit.note] : null;
+          const chans = (data.layout && l.levels?.length) ? channelNames(data.layout).filter((_, i) => (l.levels[i] ?? 0) > 0) : [];
           return (
             <li key={l.id} className="flex flex-col gap-2 rounded-lg bg-panel2 px-3 py-2.5" style={{ borderLeft: `3px solid ${colour(l.speaker)}` }}>
               <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
@@ -130,18 +148,25 @@ export default function DubLines({ jobId, status, onApplied }: { jobId: string; 
                   {Object.entries(speakers).map(([sid, sp]) => <option key={sid} value={sid}>{sp.name}</option>)}
                 </select>
                 {l.edited && <span className="chip !py-0">edited</span>}
+                {chans.length > 0 && <span className="chip !py-0" title="Channels this voice is in; the Telugu goes back into the same ones">{chans.join(" ")}</span>}
                 {note && <span className={note.cls}>{note.text}{l.fit?.speed && l.fit.speed !== 1 ? ` · ${l.fit.speed.toFixed(2)}×` : ""}</span>}
                 <span className="ml-auto flex gap-1.5">
                   <button className="btn-ghost !min-h-[32px] !px-2.5 text-[12.5px]" onClick={() => play(l, "original")}><Icon name="play" size={14} />{playing === `${l.id}-original` ? "Stop" : "Original"}</button>
                   <button className="btn-ghost !min-h-[32px] !px-2.5 text-[12.5px]" disabled={l.status !== "voiced"} onClick={() => play(l, "telugu")}><Icon name="play" size={14} />{playing === `${l.id}-telugu` ? "Stop" : "Telugu"}</button>
                 </span>
               </div>
-              <div className="text-sm text-soft">{l.source}</div>
-              <textarea lang="te" aria-label={`Telugu for line ${l.id}`} rows={Math.max(1, Math.ceil((drafts[l.id] ?? l.telugu).length / 70))}
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="text-sm text-soft">{l.source}</div>
+                <label className="flex items-center gap-1.5 text-[12.5px] text-muted" title="For songs or lines that should stay as they are">
+                  <input type="checkbox" className="accent-accent" checked={l.keep_original} disabled={!editable} onChange={(e) => setKeep(l, e.target.checked)} />
+                  Keep original (don't dub)
+                </label>
+              </div>
+              {!l.keep_original && <textarea lang="te" aria-label={`Telugu for line ${l.id}`} rows={Math.max(1, Math.ceil((drafts[l.id] ?? l.telugu).length / 70))}
                 className="field !min-h-0 resize-y py-1.5 text-[15px] leading-relaxed"
                 value={drafts[l.id] ?? l.telugu} disabled={!editable}
                 onChange={(e) => setDrafts((d) => ({ ...d, [l.id]: e.target.value }))}
-                onBlur={() => save(l)} />
+                onBlur={() => save(l)} />}
               {l.candidates.length > 1 && editable && (
                 <details className="text-[12.5px] text-muted">
                   <summary className="cursor-pointer">Other translations ({l.candidates.length - 1})</summary>

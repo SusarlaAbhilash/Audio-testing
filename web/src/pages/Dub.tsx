@@ -24,6 +24,7 @@ export default function Dub({ system }: { system: Record<string, any> | null }) 
   const [kbps, setKbps] = useState(640);
   const [muxInto, setMuxInto] = useState(true);
   const [keepOrig, setKeepOrig] = useState(true);
+  const [voicesIn, setVoicesIn] = useState<"all" | "centre">("all");
 
   useEffect(() => { api.dubCheck().then(setCheck).catch(() => setCheck(null)); }, []);
 
@@ -49,6 +50,8 @@ export default function Dub({ system }: { system: Record<string, any> | null }) 
   const ready = !!info && track !== null && !rangeBad && !busy;
   const laptop = system?.profile?.name === "laptop_cpu" || check?.device === "cpu";
   const minutes = range && !rangeBad ? (range.end_s! - range.start_s!) / 60 : (info?.duration_s ?? 0) / 60;
+  const sepChannels = voicesIn === "centre" ? 1 : Math.max(1, (sel?.channels ?? 2) - ((sel?.channels ?? 2) >= 6 ? 1 : 0));
+  const perMin = [6 + 1.5 * (sepChannels - 1), 12 + 3 * (sepChannels - 1)];
 
   async function start() {
     if (!info || track === null) return;
@@ -60,7 +63,7 @@ export default function Dub({ system }: { system: Record<string, any> | null }) 
       range: range && !rangeBad ? { start_s: range.start_s!, end_s: range.end_s } : null,
       models: { asr: quality === "fast" ? "medium" : "large-v3-turbo", translation: quality === "fast" ? "indictrans2-dist" : "indictrans2-1b", tts: "indicf5", separation: "mdx-voc-ft" },
       fit: { max_speedup: speedup, max_slowdown: 0.85, overflow_s: 0.4 },
-      dialogue_channels: "auto",
+      dialogue_channels: voicesIn,
       output: { codec, bitrate_kbps: codec === "eac3" || codec === "ac3" ? kbps : null, mux_into: muxInto && hasVideo ? info.file : null, keep_original_audio: keepOrig, keep_stems: true },
       keep_working_files: false,
     };
@@ -96,7 +99,15 @@ export default function Dub({ system }: { system: Record<string, any> | null }) 
                 </label>
               ))}
             </div>
-            {sel && (sel.channels ?? 0) >= 6 && <div className="text-xs text-muted">Dialogue is taken from the centre channel; the Telugu lines go back into it at the same level. Left, right, surrounds and LFE stay untouched.</div>}
+            {sel && (sel.channels ?? 0) >= 6 && (
+              <div className="flex flex-col gap-2 pt-1">
+                <Segmented label="Look for voices in" value={voicesIn} onChange={setVoicesIn}
+                  options={[{ value: "all", label: "Every channel (recommended)" }, { value: "centre", label: "Centre only (faster)" }]} />
+                <div className="text-xs leading-relaxed text-muted">{voicesIn === "all"
+                  ? `Voices are found in every channel (${sel.channels === 8 ? "L, R, C, side and back surrounds" : sel.channels === 12 ? "L, R, C, surrounds and the 4 height channels" : "L, R, C and both surrounds"}; never LFE). Each Telugu line goes back into exactly the channels its original voice was in, at the same level. The original voice is removed only while a line is dubbed; music, effects and everything else stay exactly as they were.`
+                  : "Only the centre channel is dubbed. A voice in another channel (for example someone speaking off-screen from the left) stays in the original language."}</div>
+              </div>
+            )}
           </div>
         )}
       </Card>
@@ -137,7 +148,7 @@ export default function Dub({ system }: { system: Record<string, any> | null }) 
           </label>
           <p className="text-xs text-muted">Each Telugu line starts where the original line starts and is fitted to end where it ends (lip timing). A line that would need more speed-up is marked for you to shorten.</p>
           {laptop && minutes > 0 && (
-            <div className="text-xs text-amber">On this computer the models run on the CPU: expect roughly {Math.max(1, Math.round(minutes * 6))}–{Math.max(2, Math.round(minutes * 12))} minutes for {Math.round(minutes)} min of film, most of it for the Telugu voices.</div>
+            <div className="text-xs text-amber">On this computer the models run on the CPU: expect roughly {Math.max(1, Math.round(minutes * perMin[0]))}–{Math.max(2, Math.round(minutes * perMin[1]))} minutes for {Math.round(minutes)} min of film, most of it for the Telugu voices.</div>
           )}
         </Card>
       </div>

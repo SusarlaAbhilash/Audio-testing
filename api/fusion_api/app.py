@@ -373,6 +373,7 @@ def dub_lines(job_id: str) -> dict:
 
 class LineEdit(BaseModel):
     telugu: str | None = None
+    keep_original: bool | None = None
     speaker: str | None = None
     start: float | None = None
     end: float | None = None
@@ -391,6 +392,10 @@ def dub_edit_line(job_id: str, line_id: int, body: LineEdit) -> dict:
         raise HTTPException(404, {"code": "no_line", "message": f"No line {line_id}"})
     if body.telugu is not None and body.telugu.strip() != ln.telugu:
         ln.telugu, ln.edited, ln.status = body.telugu.strip(), True, "translated"
+    if body.keep_original is not None:
+        ln.keep_original = body.keep_original
+        if not ln.keep_original and ln.status == "kept":
+            ln.status = "translated"
     if body.speaker is not None:
         if body.speaker not in job.state().get("data", {}).get("speakers", {}):
             raise HTTPException(400, {"code": "no_speaker", "message": f"No speaker {body.speaker}"})
@@ -456,16 +461,18 @@ def dub_line_audio(job_id: str, line_id: int, which: str = Query("telugu", patte
     else:
         a, b = max(0.0, ln.start - 0.15), ln.end + 0.15
         src = job.dir / "dialogue.wav"
-        if Path(str(src) + ".json").exists():  # the separated voice alone: easiest to follow
-            tr = DecodedTrack.load(str(src))
-            with AudioReader(tr) as rd:
+        y = None
+        if Path(str(src) + ".json").exists() and src.exists():  # the separated voice alone: easiest to follow
+            with AudioReader(DecodedTrack.load(str(src))) as rd:
                 y = rd.read(int(a * SR), int((b - a) * SR))
-            x = y.sum(axis=1)
-        elif (job.dir / "dialogue_mono.flac").exists():  # cleaned up: the kept mono voice track
-            info = sf.info(str(job.dir / "dialogue_mono.flac"))
-            s0 = int(a * SR)
-            x = sf.read(str(job.dir / "dialogue_mono.flac"), start=s0, stop=min(info.frames, int(b * SR)),
-                        dtype="float32", always_2d=True)[0][:, 0]
+        elif (job.dir / "dialogue.flac").exists():  # cleaned up: the kept lossless voice track
+            p = str(job.dir / "dialogue.flac")
+            info = sf.info(p)
+            y = sf.read(p, start=int(a * SR), stop=min(info.frames, int(b * SR)), dtype="float32",
+                        always_2d=True)[0]
+        if y is not None:
+            lv = np.asarray(ln.levels or [], dtype=np.float32)
+            x = (y * lv[None, :]).sum(axis=1) if lv.size == y.shape[1] and lv.sum() > 0 else y.sum(axis=1)
         else:  # decode the film itself
             from fusion_engine.cleanup import _decode_clip
 

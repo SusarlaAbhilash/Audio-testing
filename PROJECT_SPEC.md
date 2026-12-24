@@ -69,12 +69,12 @@ Intended for personal use with files the user owns. The app never decrypts discs
 | --- | --- |
 | Sync | Detects speed differences (PAL 25 vs 23.976 fps, 24 vs 23.976, 25 vs 24), start delays, and cut or inserted scenes; aligns to a fraction of a sample. Tells classic PAL (pitch raised) from pitch-corrected PAL (pitch kept) and undoes each the right way: resampling or time-stretching. |
 | Source scoring | Scores each track 0–100 from codec, bitrate and measured high-frequency content. |
-| Best-source rebuild | M&E from the highest-scored track; target dialogue extracted from the target track. |
+| Best-source rebuild | M&E from the highest-scored track; target dialogue extracted from the target track — from the centre and from every other channel it is panned into (left, right, surrounds, heights), and put back into the same channels. |
 | Reference-guided upmix | Uses the per-bin channel energy shares of a source that already has the output layout (e.g. 7.1) to place the better-sounding source's audio. Generic upmix only if no such source exists. |
 | Optional neural centre clean-up | Checkbox, off by default. A vocal-separation model (MDX-Net Voc FT or BS-RoFormer via `audio-separator`) is consulted only in blocks where the versions' centre channels disagree, and only as a bound on the cross-version estimate, never as a replacement. |
 | Optional AI dialogue restoration | Checkbox, off by default. Restores high frequencies lost by low-bitrate codecs, only above the detected cut-off, with a strength blend, voice-safety check and a 60 s A/B preview mode. Backends: built-in DSP, AudioSR, Resemble Enhance. |
-| Mix | Dialogue into the centre, loudness matched to the original target track, peak kept below −1 dBFS. |
-| Outputs | FLAC (≤ 8 ch, default), 24-bit PCM WAV/RF64, E-AC-3 or AC-3 (≤ 5.1), or 7.1.4 as 12 mono stems for licensed Atmos encoders. Stems: M&E bed and dialogue. JSON report. |
+| Mix | Centre dialogue into the centre, dialogue found in other channels (`dialogue_sides.wav`) into the same channels, loudness matched to the original target track, peak kept below −1 dBFS. |
+| Outputs | FLAC (≤ 8 ch, default), 24-bit PCM WAV/RF64, E-AC-3 or AC-3 (≤ 5.1), or 7.1.4 as 12 mono stems for licensed Atmos encoders. Stems: M&E bed, dialogue, and "dialogue other channels" when the target had dialogue outside the centre. JSON report. |
 | MKV integration | Adds the new track (default flag on) to a **new** copy of the dialogue film; video and subtitles copied untouched; the original audio tracks only if `keep_original_audio` is on (off by default). |
 | Media tools | Inspect files, extract tracks bit-exact, combine tracks from several files into a new MKV, per-track delay (negative allowed), drift correction, in-place flag edits. |
 | Quality checks | Channels present, clipping, sync held, loudness, genuine-source coverage. |
@@ -165,7 +165,7 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 │   ├── start.ps1 / stop.ps1     Windows: start in the background (PID in jobs/server.pid) / stop
 │   ├── start.sh / stop.sh       macOS/Linux: the same
 │   └── make_test_set.py         synthetic multi-language test film with ground truth
-├── tests/                       pytest suite (31 tests; dub_fakes.py: stand-in dubbing models)
+├── tests/                       pytest suite (33 tests; dub_fakes.py: stand-in dubbing models)
 ├── docker/                      Dockerfile.cpu, Dockerfile.gpu, compose.yaml
 ├── models/registry.yaml         optional models, sources, licences
 ├── examples/job.json            example job
@@ -521,6 +521,21 @@ the block's first and last sample.
    centre)` (cached per block), `me_est = min(est, |STFT(rest)|)`, `d_mask` from `me_est` instead of `est`;
    the agree part is unchanged. The network can only lower the M&E estimate, never invent one. Record
    `BlockRecord.separated = True`. Sum C at 1.0, or L and R at 0.7071 each. Divide by the quality source's centre
+   **Dialogue in other channels** (target has a centre): for every other channel except LFE, the same
+   extraction gives a leftover D_ch. A voice panned there is the centre voice at another level, so it is
+   judged against the centre dialogue D_C: only 150 Hz–4 kHz (low-bitrate E-AC-3/AC-3 channel coupling copies
+   high frequencies between channels, which is not a panned voice); "strong" bins = the top 30 % of |D_C| in
+   that band. `_side_gain`: every 8 frames, over a sliding window of 94 frames (~1 s), correlation r of
+   log|D_ch| and log|D_C| on the strong bins after removing each frequency's mean over the window (so the
+   shared spectral tilt does not count) and level g = sqrt(Σ|D_ch|² / Σ|D_C|²) on those bins; kept where
+   r ≥ 0.5 (`SIDE_CORR`) and 20·log10 g ≥ −14 dB (`SIDE_DIALOGUE_DB`), runs shorter than 47 frames (~0.5 s,
+   `SIDE_MIN_FRAMES`) dropped, interpolated per frame. The channel's dialogue = g(t)·D_C (rebuilt from the clean
+   centre voice, so no codec noise is carried), divided by that channel's gain to the quality source, put into
+   the output layout with `map_channel` (same channel if it exists; BL→SL→L, SL→BL→L, heights to the nearest
+   bed channel; L/R stand-ins at 0.7071) and written to `dialogue_sides.wav` (output layout).
+   `BlockRecord.side_dialogue`; report `side_dialogue_seconds`. On the test film: a voice panned L 0.6 / C 0.8
+   came out at 0.76 × the centre voice (truth 0.75), correlation 0.91 with the true voice; nothing in any
+   other channel or time, and nothing at all for the film with dialogue only in the centre.
    gain relative to the target to put the dialogue at the quality source's level.
 3. **M&E in the quality source's layout** (quality = highest score among sources available in this block).
    For each of its channels: `Q` = its own STFT (frac-shifted); others = every other available source's
@@ -752,7 +767,8 @@ Everything runs locally; models download once (Hugging Face cache under `FUSION_
 original sound is kept), `models {asr: small|medium|large-v3-turbo|large-v3 (default large-v3-turbo),
 translation: indictrans2-dist|indictrans2-1b, tts: indicf5, separation: mdx-voc-ft|bs-roformer}`,
 `fit {max_speedup 1.25 (1.0–1.6), max_slowdown 0.85 (0.6–1.0), overflow_s 0.4 (0–2)}`,
-`dialogue_channels auto|centre|all_front` (auto: C for 5.1/7.1, L+R for stereo, C for mono),
+`dialogue_channels all|centre|all_front|auto` (default all = every channel except LFE; auto = all; stereo
+always L+R, mono C),
 `output {codec flac|pcm|eac3|ac3, bitrate_kbps, mux_into, keep_original_audio, output_dir, track_name,
 keep_stems}`, `keep_working_files false`. The web form uses medium + dist models for "Faster (laptop)" and
 large-v3-turbo + 1B for "Best".
@@ -783,8 +799,9 @@ X వందల + rest, వెయ్యి/వేలు/వేల, లక్ష/�
 `count_aksharas`: consonants U+0C15–0C39 not followed by virama U+0C4D, plus independent vowels
 U+0C05–0C14, plus ⌈Latin letters / 2⌉. `estimate_seconds = aksharas / 6.5 + 0.15 · inner punctuation`.
 
-**Lines (`lines.py`).** `Line {id, start, end, source, speaker, telugu, candidates, edited, status
-new|translated|voiced|failed, fit, levels[per channel], voice_key, error}`. `make_lines(segments, offset)`:
+**Lines (`lines.py`).** `Line {id, start, end, source, speaker, telugu, candidates, edited, keep_original, status
+new|translated|voiced|kept|failed, fit, levels[per channel], voice_key, error}`. `keep_original`: not voiced,
+not removed — the original stays (songs, chants, lines left as they are). `make_lines(segments, offset)`:
 words in order; a new line starts after a pause ≥ 0.45 s, or when the line would pass 12 s and the last word
 ends a sentence; lines shorter than 0.35 s dropped; numbered from 1. `cluster_speakers`: average-linkage
 cosine clustering (`fcluster` by distance), speakers numbered S1, S2… by first appearance.
@@ -796,9 +813,15 @@ speaker. `available_time(i) = duration + min(overflow_s, gap to next line − 0.
 
 **Audio (`audio.py`).**
 - `split_dialogue(track, separator, channels, …, start_s, end_s)`: inside the range, 60 s chunks (+1 s overlap
-  cross-faded linearly with the previous chunk's estimate); for each dialogue channel `voice = separator.split`;
-  writes `dialogue.wav` (voice in those channels, 0 elsewhere) and `me.wav = original − dialogue` (so
-  dialogue + M&E = original exactly). Outside the range: dialogue 0, M&E = original.
+  cross-faded linearly with the previous chunk's estimate); for each searched channel `voice = separator.split`;
+  writes `dialogue.wav` (separated voice in those channels, 0 elsewhere and outside the range).
+- `voice_channels(levels)`: a channel carries a line's voice when its level ≥ 0.1 × the loudest channel's
+  (`VOICE_GATE`); lower ones (separation leftovers) are set to 0.
+- `removal_mask(windows, pos, n, channels)` and `build_soundtrack(src, dialogue, windows, placed, final, me,
+  telugu)`: `final = original − mask × separated voice + Telugu lines`, where the mask is 1 only from 0.1 s
+  before to 0.1 s after each **dubbed** line (40 ms ramps) and only in that line's voice channels. Everything
+  else — LFE, music, effects, background voices, songs, lines kept original or not voiced, parts outside the
+  range — is the original, bit for bit. `me` (optional stem) = original − mask × voice; `telugu` = the lines.
 - `plan_length(est, slot, available, max_speedup, max_slowdown)`: `t = clip(est, 0.9·slot, max(available,
   0.3))`, then `t = max(t, est/max_speedup)`, `t = min(t, est/max_slowdown)`; note `too_long` if t > available
   + 0.05, `short` if t < 0.75·slot, else `ok`.
@@ -814,21 +837,25 @@ speaker. `available_time(i) = duration + min(overflow_s, gap to next line − 0.
 **Pipeline (`DubPipeline`).** State in `state.json` like a fusion job (plus `kind: "dub"`), lines in
 `lines.json`. Stages and weights: inspect 1 (checks packages), decode 4 (`src.wav`), separate 25, transcribe
 12 (mono mix of the dialogue channels over the range → 16 kHz → Whisper; auto language must be en or hi;
-`make_lines` with the range start as offset), speakers 3 (levels per line; embeddings of lines ≥ 0.8 s; the
+`make_lines` with the range start as offset), speakers 3 (levels per line = `voice_channels(channel_levels(separated voice))`; embeddings of lines ≥ 0.8 s
+from the level-weighted voice; the
 MFCC fingerprints are z-scored over the film and re-normalised; clustering uses lines ≥ 1.5 s with threshold
 0.55 for ECAPA, 0.9 for MFCC; speakers `{S1: {name: "Speaker 1", lines, seconds}}`), translate 8 (batches
 of 16, skip edited or already translated lines), review 0 (mode review and not `data.review_done` → the run
 stops with status `review` and the stage waiting), voice 35, mix 6, encode 4, mux 2.
-- **voice:** per line `text = clean_for_speech(telugu)`, `target, note = plan_length(...)`,
+- **voice:** lines with `keep_original` get status `kept` and are skipped; per line `text = clean_for_speech(telugu)`, `target, note = plan_length(...)`,
   `voice_key = sha1(text|speaker|start|end|target)[:16]`; skipped when the key matches and
-  `voices/NNNNN.wav` exists. Reference: lines ≥ 2.5 s use their own original voice (trimmed, ≤ 10 s) and
+  `voices/NNNNN.wav` exists. The original voice of a line (`_voice_of`) is the separated voice of its channels weighted by their levels.
+  Reference: lines ≥ 2.5 s use their own original voice (trimmed, ≤ 10 s) and
   source text, keeping that moment's emotion; shorter lines use the speaker reference (their longest lines,
   trimmed, joined with 0.25 s gaps up to 8 s, ≤ 12 s). After synthesis: trim silence; if the length is off by
   > 3 %, stretch within the speed limits; tone match to the original line; 10 ms fades; save; `fit =
   {target_s, generated_s, final_s, speed, note}`. One failing line is marked failed (silence) and the job
   goes on; a warning counts them.
-- **mix:** every voiced line rendered with its levels (no measurable original voice → 0.1 in the dialogue
-  channels) at `round(start·48000)` over `me.wav` → `final.wav`; with `keep_stems`, `telugu_dialogue.wav`.
+- **mix:** every voiced line (not kept original) rendered with its levels (no measurable original voice → 0.1
+  in the searched channels) at `round(start·48000)`; windows = (start, end, channels with level > 0);
+  `build_soundtrack(src, dialogue, windows, placed)` → `final.wav` (+ `me.wav`, `telugu_dialogue.wav` with
+  `keep_stems`). A line whose voice failed keeps its original voice (never silence).
 - **encode:** `<input stem> - TELUGU AI DUB[ (part)].<ext>` (next to the input or in output_dir); stems
   `ME bed` and `Telugu dialogue`; `… - Telugu.srt` from the Telugu lines.
 - **mux:** video of `mux_into` + the Telugu track (`tel`, default, name "TELUGU <layout> AI DUB") + original
@@ -837,14 +864,16 @@ stops with status `review` and the stage waiting), voice 35, mix 6, encode 4, mu
 - **apply edits:** `mark_for_rebuild()` sets voice, mix, encode, mux to waiting, review done,
   `data.review_done = true`, clears outputs, status queued; the worker runs it again (only changed lines are
   voiced).
-- **clean-up** (finished jobs unless `keep_working_files`): writes `dialogue_mono.flac` (mono mix of the
-  separated voice, 24-bit) and `me.flac`, then deletes `src`, `dialogue`, `me`, `final`, `telugu_dialogue`
-  WAVs and their sidecars. Later edits read the voice from `dialogue_mono.flac` and decode `me.flac` back.
+- **clean-up** (finished jobs unless `keep_working_files`): encodes `dialogue.wav` to `dialogue.flac` (24-bit,
+  all channels; mostly silence, so small), then deletes the `src`, `dialogue`, `me`, `final`,
+  `telugu_dialogue` WAVs and sidecars. Later edits decode `dialogue.flac` back and decode the film's track
+  again from the film (so the film must stay where it is).
 
 Measured with stand-in models on the synthetic 5.1 film (tests): lines and times exact, two voices told apart
-(MFCC fallback), LFE and surrounds bit-identical (< 1e-5), Telugu at the original level in each channel
-(± 10 %), a line panned L 0.5 / C 0.7 placed in the same ratio, the original voice gone after a shorter
-Telugu line, outside a range identical to the original.
+(MFCC fallback), every channel outside the dubbed lines identical to the original (< 1e-5), LFE always
+identical, each Telugu line at the original level in exactly its channels (± 10 %): C only, L 0.5 + C 0.7,
+C 0.5 + SL 0.6, and R only (off-screen); the original voice gone after a shorter Telugu line; a line kept
+original identical to the original; outside a range identical to the original.
 
 ## 9. The pipeline (job runner)
 
@@ -999,10 +1028,11 @@ Every path received from a client is resolved and must sit inside an allowed roo
 | GET `/dub/check` | – | `{missing: [packages], device: cpu|cuda, install}` |
 | POST `/dub` | DubSpec | `{job_id}` (kind `dub`); paths checked against the allowed folders |
 | GET `/jobs/{id}/lines` | – | `{status, language, speakers, lines[], layout, dialogue_channels}` |
-| PATCH `/jobs/{id}/lines/{n}` | `{telugu?, speaker?, start?, end?}` | the line; 409 while running; a changed Telugu text sets `edited` |
+| PATCH `/jobs/{id}/lines/{n}` | `{telugu?, speaker?, start?, end?, keep_original?}` | the line; 409 while running; a changed Telugu text sets `edited` |
 | PATCH `/jobs/{id}/speakers/{sid}` | `{name}` | the speaker |
 | POST `/jobs/{id}/apply` | – | creates the voices after review, or re-voices changed lines of a finished dub (409 before translation or while running) |
-| GET `/jobs/{id}/lines/{n}/audio?which=original|telugu` | – | 16-bit WAV, peak 0.9: the separated original voice (± 0.15 s; from `dialogue.wav`, else `dialogue_mono.flac`, else the film) or the Telugu voice (404 until voiced) |
+| GET `/jobs/{id}/lines/{n}/audio?which=original|telugu` | – | 16-bit WAV, peak 0.9: the separated original voice of the line's channels, weighted by their levels (± 0.15 s; from `dialogue.wav`,
+else `dialogue.flac`, else the film) or the Telugu voice (404 until voiced) |
 | POST `/jobs/{id}/cleanup` | – | `{freed_bytes}`; 409 while running; deletes working audio, keeps report, edit maps and outputs |
 | POST `/remote/restore` | `{path, model, strength, above_cutoff_only}` | `{job_id}` (kind `restore`): hybrid server side; checks the model is installed first (422 `restore_unavailable`); the job restores the mono stem, outputs `{kind: "restored"}` FLAC and deletes the upload |
 | GET `/settings/remote` | – | `{configured, url}` (the token is never returned) |
@@ -1112,14 +1142,18 @@ with sizes, up button, remembers the last folder; folder-pick mode with "Use thi
 5. **AI dubbing (Telugu)** (`/dub`): notice with the install command when `/dub/check` reports missing
    packages. Cards: 1 Film (pick or upload; audio tracks as radio rows, English/Hindi preselected); 2 Languages
    (Detect / English / Hindi → Telugu); 3 How it runs (Let me review the lines / Fully automatic); 4 Part of the
-   film (Only a part, default 10:00–12:00 / Whole film; min:sec fields); 5 Speed and fit (Faster (laptop) /
+   film (Only a part, default 10:00–12:00 / Whole film; min:sec fields); for 5.1/7.1/7.1.4 tracks "Look for
+   voices in": Every channel (recommended, default) / Centre only (faster), with an explanation listing the
+   channels; 5 Speed and fit (Faster (laptop) /
    Best (GPU / server); slider "Fastest a Telugu line may be spoken" 1.00–1.40, default 1.25; CPU time
-   estimate 6–12 min per film minute); 6 Output (format, bitrate for (E-)AC-3, MKV copy with Telugu track and
+   estimate (6 + 1.5·(channels−1)) to (12 + 3·(channels−1)) min per film minute); 6 Output (format, bitrate for (E-)AC-3, MKV copy with Telugu track and
    subtitles, keep original audio as a second track). Start → job page.
    **Job page for dubs:** chips (language → Telugu, part or whole, review/automatic, status); the same stage
    list; the **Lines** card (`DubLines`): speaker chips with editable names; filters All / Needs attention
    (failed or too long) / Edited; search; one row per line: #, times, duration, speaker select, edited chip,
-   fit note (Fits / Shorter than the original / Too long: shorten the Telugu) with speed, Original and Telugu
+   a chip with the line's voice channels (e.g. "L C", "C SL", "R"), fit note (Fits / Shorter than the
+   original / Too long: shorten the Telugu / Kept in the original language) with speed, a "Keep original
+   (don't dub)" checkbox (hides the Telugu box), Original and Telugu
    play buttons, the source text, the Telugu in an editable `lang="te"` text area (saved on blur), "Other
    translations" to pick from. Button **Create Telugu voices** (status review) or **Re-voice changed lines**
    (after edits). Telugu uses "Noto Sans Telugu", "Nirmala UI", "Gautami", "Vani".
@@ -1141,10 +1175,11 @@ with sizes, up button, remembers the last folder; folder-pick mode with "Use thi
 - **Versions:** `movie_tamil.mkv` 7.1 FLAC (reference timing); `movie_hindi.mkv` 5.1 E-AC-3 192 kbps,
   250 ms late, 2.5 s cut out at 53 % of the length; `movie_english.mkv` 5.1 AC-3 448 kbps, PAL speed-up
   (resampled by 23.976/25); `movie_german.mkv` 5.1 AC-3 448 kbps, dialogue seed 4, **pitch-corrected PAL**
-  (`rubberband=tempo=25/23.976`, Tamil timing). Each MKV carries a black MPEG-4 video track at 23.976 fps. Also writes
+  (`rubberband=tempo=25/23.976`, Tamil timing); `movie_hindi_panned.mkv`: the Hindi track with its
+  dialogue also in the left channel from 4 s to 12 s (C 0.8, L 0.6, 50 ms ramps). Each MKV carries a black MPEG-4 video track at 23.976 fps. Also writes
   `truth_me_71.wav`, `truth_dialogue_hin.wav`, `truth.json`.
 
-Test suite (`pytest -q`, 31 tests, builds a 30 s film once per run):
+Test suite (`pytest -q`, 33 tests, builds a 30 s film once per run):
 - **units:** restoration off by default; single dialogue role; 5.1 back-surround normalisation; 7.1→5.1 fold
   gains; drift maths; `xcorr_peak` and `gcc_phat` find a known lag; shared estimate removes one-off dialogue; separation off by default; separation trigger
   (`_disagreement`); remote config (file, env, bad URL, unreachable server).
@@ -1160,9 +1195,10 @@ Test suite (`pytest -q`, 31 tests, builds a 30 s film once per run):
   transcript from the known lines, three Telugu candidates of different lengths, a voice that sings the
   reference's pitch for exactly the requested time; real MFCC speaker fallback):** Telugu numbers and
   aksharas; `plan_length` limits; full dub (times, speakers, untouched LFE/surrounds, voice pitch per actor,
-  level per channel incl. a panned line, original voice gone, SRT); review pause → edit → apply → only the
-  edited line re-voiced on a second edit; range (only lines inside, outside identical); API flow (review,
-  edit line and speaker, line audio, apply, automatic clean-up keeping `me.flac` and voices, edit and apply
+  level per channel for C-only, L+C, C+SL and R-only lines, every channel identical outside the dubbed lines,
+  original voice gone, SRT); review pause → edit + keep-original → apply (the kept
+  line identical to the original) → only the edited line re-voiced on a second edit; range (only lines inside, outside identical); API flow (review,
+  edit line and speaker, line audio, apply, automatic clean-up keeping `dialogue.flac` and voices, edit and apply
   again after clean-up).
 - **API:** health/system/fs-list and path guard (403 outside roots); inspect + fusion job + report + clips;
   extract task; auto-sync (Tamil ≈ +250 ms) and preview MP4; server mode: token required, two uploads with the

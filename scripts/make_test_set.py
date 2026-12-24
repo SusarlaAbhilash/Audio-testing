@@ -146,6 +146,21 @@ def main() -> None:
     encode(out / "_hin.wav", out / "movie_hindi.mkv",
            ["-c:a", "eac3", "-b:a", "192k", "-metadata:s:a:0", "language=hin"], "5.1(side)")
 
+    # Hindi, panned: the same, but from 4 s to 12 s the dialogue is also in the left channel
+    # (C 0.8, L 0.6), as when a speaker stands to the left of the screen.
+    hp = to_51(bed)
+    p0, p1 = int(4 * SR), int(12 * SR)
+    ramp = np.ones(p1 - p0)
+    ramp[:2400], ramp[-2400:] = np.linspace(0, 1, 2400), np.linspace(1, 0, 2400)
+    c_gain = np.ones(n)
+    c_gain[p0:p1] = 1 - 0.2 * ramp
+    hp[:, 2] += dia["hin"] * c_gain
+    hp[p0:p1, 0] += dia["hin"][p0:p1] * 0.6 * ramp
+    hp = np.concatenate([np.zeros((int(0.25 * SR), 6)), hp[:cut0], hp[cut1:]])
+    sf.write(out / "_hinp.wav", hp.astype(np.float32), SR, subtype="FLOAT")
+    encode(out / "_hinp.wav", out / "movie_hindi_panned.mkv",
+           ["-c:a", "eac3", "-b:a", "192k", "-metadata:s:a:0", "language=hin"], "5.1(side)")
+
     # English: 5.1, PAL speed-up (plays 4.1% faster, pitch up), AC-3 448 kbps.
     eng = to_51(bed)
     eng[:, 2] += dia["eng"]

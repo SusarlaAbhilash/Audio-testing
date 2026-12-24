@@ -57,6 +57,7 @@ class BlockRecord:
     sources: list[str]
     channels: dict[str, list[str]] = field(default_factory=dict)  # output channel -> sources used
     separated: bool = False  # neural separation was used for the centre in this block
+    side_dialogue: bool = False  # target dialogue was found outside the centre and kept there
 
 
 # ---------------------------------------------------------------- channel maths
@@ -212,6 +213,63 @@ def _lowpass(Z: np.ndarray, hz: float = 120.0) -> np.ndarray:
     return out
 
 
+def _side_gain(mag_d: np.ndarray, mag_c: np.ndarray, strong: np.ndarray) -> np.ndarray:
+    """Per STFT frame: the level at which the centre voice appears in another channel, over a sliding ~1 s
+    window, or 0 where that channel's leftover does not follow the centre voice (not a panned voice)."""
+    frames = mag_c.shape[1]
+    out = np.zeros(frames, np.float32)
+    la, lb = np.log(mag_d + 1e-7), np.log(mag_c + 1e-7)
+    half = SIDE_WIN // 2
+    step = 8
+    centres, gains = [], []
+    for t in range(0, frames, step):
+        a, b = max(0, t - half), min(frames, t + half)
+        m = strong[:, a:b]
+        if m.sum() < 40:
+            centres.append(t)
+            gains.append(0.0)
+            continue
+        # compare how each frequency changes over time (syllables), not the spectral tilt both share
+        wa, wb = la[:, a:b], lb[:, a:b]
+        x = (wa - wa.mean(axis=1, keepdims=True))[m]
+        y = (wb - wb.mean(axis=1, keepdims=True))[m]
+        r = float(np.corrcoef(x, y)[0, 1]) if x.std() > 0 and y.std() > 0 else 0.0
+        g = float(np.sqrt(np.sum(mag_d[:, a:b][m] ** 2) / (np.sum(mag_c[:, a:b][m] ** 2) + EPS)))
+        ok = r >= SIDE_CORR and 20 * np.log10(g + 1e-6) >= SIDE_DIALOGUE_DB
+        centres.append(t)
+        gains.append(min(g, 2.0) if ok else 0.0)
+    gains_a = np.array(gains)
+    # a panned voice lasts: drop passes shorter than ~0.5 s (stray matches in music or noise)
+    on = gains_a > 0
+    i = 0
+    while i < len(on):
+        if on[i]:
+            j = i
+            while j < len(on) and on[j]:
+                j += 1
+            if (j - i) * step < SIDE_MIN_FRAMES:
+                gains_a[i:j] = 0.0
+            i = j
+        else:
+            i += 1
+    out[:] = np.interp(np.arange(frames), centres, gains_a)
+    return out
+
+
+def map_channel(ch: str, dst: Layout) -> list[tuple[str, float]]:
+    """Where a channel of one layout goes in another: the same channel if it exists, else its nearest."""
+    if dst.has(ch):
+        return [(ch, 1.0)]
+    near = {"BL": ["SL", "L"], "BR": ["SR", "R"], "SL": ["BL", "L"], "SR": ["BR", "R"],
+            "TFL": ["L"], "TFR": ["R"], "TBL": ["BL", "SL", "L"], "TBR": ["BR", "SR", "R"], "C": []}
+    for alt in near.get(ch, []):
+        if dst.has(alt):
+            return [(alt, 0.7071 if alt in ("L", "R") and ch not in ("L", "R") else 1.0)]
+    if ch == "C" and dst.has("L"):
+        return [("L", 0.7071), ("R", 0.7071)]
+    return []
+
+
 def generic_convert(bed: dict[str, np.ndarray], src: Layout, dst: Layout) -> dict[str, np.ndarray]:
     """Generic up/downmix of an M&E bed in the STFT domain (used when no placement reference exists)."""
     M = fold_matrix(src, dst)
@@ -315,6 +373,12 @@ def calibrate_gains(target: Source, sources: list[Source], domain: Layout, base:
 
 
 SHARED_CORR = 0.9  # channels this similar across versions carry no differing dialogue: copy, don't mask
+SIDE_DIALOGUE_DB = -14.0  # a panned voice outside the centre is kept only above this level re the centre voice
+SIDE_MIN_FRAMES = 47  # ... lasting at least ~0.5 s
+SIDE_CORR = 0.5  # ... and only where its leftover follows the centre voice over time (correlation of log spectra
+                 # with each frequency's mean removed; on the test film a panned voice reached 0.8, other
+                 # windows stayed at or below 0.32)
+SIDE_WIN = 94  # frames (~1 s) over which match and level are judged
 SEP_NEED = 0.25  # share of centre energy where no two versions agree, above which neural separation runs
 
 
@@ -402,9 +466,12 @@ def rebuild(
 
     readers = {s.name: AudioReader(s.track) for s in all_src}
     bed_path, dia_path = str(wd / "bed.wav"), str(wd / "dialogue.wav")
+    sides_path = str(wd / "dialogue_sides.wav")
+    side_seconds = 0.0
     records: list[BlockRecord] = []
     try:
-        with AudioWriter(bed_path, out_layout.count) as bed_w, AudioWriter(dia_path, 1) as dia_w:
+        with AudioWriter(bed_path, out_layout.count) as bed_w, AudioWriter(dia_path, 1) as dia_w, \
+                AudioWriter(sides_path, out_layout.count) as side_w:
             for bi, (b0, b1) in enumerate(blocks):
                 if cancelled and cancelled():
                     raise InterruptedError("Cancelled")
@@ -425,13 +492,16 @@ def rebuild(
                         data[s.name] = x
                         fracs[s.name] = fr[0] if fr else 0.0
                 avail = [s for s in all_src if s.name in data]
-                bed_blk, dia_blk, rec = _process_block(
+                bed_blk, dia_blk, rec, side_blk = _process_block(
                     data, fracs, avail, target, quality, placement, t_layout, out_layout,
                     gains_t, gains_q, gains_p, q_to_t_c, n, corrs_q, corrs_p, separator,
                 )
                 core = slice(margin, margin + (b1 - b0))
                 bed_w.write(bed_blk[core])
                 dia_w.write(dia_blk[core, None])
+                side_w.write(side_blk[core])
+                if rec.side_dialogue:
+                    side_seconds += (b1 - b0) / SR
                 rec.start_s, rec.end_s = b0 / SR, b1 / SR
                 records.append(rec)
                 if on_progress:
@@ -442,6 +512,7 @@ def rebuild(
 
     write_meta_for(bed_path, out_layout.name, total)
     write_meta_for(dia_path, "1.0", total)
+    write_meta_for(sides_path, out_layout.name, total)
     report = {
         "quality_source": quality.name,
         "placement_source": placement.name if placement else None,
@@ -452,6 +523,7 @@ def rebuild(
         "blocks": [asdict(r) for r in records],
         "fallback_seconds": round(sum(r.end_s - r.start_s for r in records if r.method == "fallback"), 2),
         "separated_seconds": round(sum(r.end_s - r.start_s for r in records if r.separated), 2),
+        "side_dialogue_seconds": round(side_seconds, 2),
     }
     (wd / "rebuild_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
@@ -462,7 +534,7 @@ def _process_block(data, fracs, avail, target, quality, placement, t_layout, out
     zeros_bed = np.zeros((n, out_layout.count), np.float32)
     donors_here = [s for s in avail if not s.is_target]
     if target.name not in data:
-        return zeros_bed, np.zeros(n, np.float32), BlockRecord(0, 0, "-", None, "fallback", [])
+        return zeros_bed, np.zeros(n, np.float32), BlockRecord(0, 0, "-", None, "fallback", []), zeros_bed.copy()
 
     def spec(s: Source, layout: Layout, ch: str, gains: dict) -> np.ndarray | None:
         x = candidate(data[s.name], LAYOUTS[s.track.layout], layout, ch)
@@ -476,7 +548,8 @@ def _process_block(data, fracs, avail, target, quality, placement, t_layout, out
         T = {c: _stft(data[target.name][:, t_layout.index(c)]) for c in t_layout.channels}
         conv = generic_convert(T, t_layout, out_layout)
         bed = np.stack([_istft(conv[c], n) for c in out_layout.channels], axis=1)
-        return bed, np.zeros(n, np.float32), BlockRecord(0, 0, target.name, None, "fallback", [target.name])
+        return bed, np.zeros(n, np.float32), BlockRecord(0, 0, target.name, None, "fallback", [target.name]), \
+            zeros_bed.copy()
 
     # 1) Target dialogue, in the target's own layout.
     dia_chans = ["C"] if t_layout.has("C") else [c for c in ("L", "R") if t_layout.has(c)]
@@ -486,6 +559,7 @@ def _process_block(data, fracs, avail, target, quality, placement, t_layout, out
 
     split_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     separated = False
+    D_centre = None
 
     def split_centre(s: Source) -> tuple[np.ndarray, np.ndarray]:
         """Neural (voice, rest) STFTs of a source's centre channel, aligned like `own`."""
@@ -520,9 +594,48 @@ def _process_block(data, fracs, avail, target, quality, placement, t_layout, out
             separated = True
         else:
             D = agree * (T - m_c) + (1.0 - agree) * (d_mask * T)
+        if ch == "C":
+            D_centre = D
         d = _istft(D, n)
         dia += d * (1.0 if ch == "C" else 0.7071)
     dia = dia / max(q_to_t_c, 1e-3)  # into the quality source's level
+
+    # 1b) Target dialogue in the other channels (a voice panned towards left, right, the surrounds or above):
+    #     kept in the same channel. A panned voice is the centre voice at another level, so a channel counts
+    #     only where its leftover follows the centre dialogue closely; it is then rebuilt from the (clean)
+    #     centre dialogue at the measured level per frequency, so no codec noise is carried over.
+    sides = np.zeros((n, out_layout.count), np.float32)
+    side_found = False
+    if t_layout.has("C") and D_centre is not None:
+        # Judge only 150 Hz - 4 kHz: voices live there, and low-bitrate codecs (E-AC-3 / AC-3 channel
+        # coupling) copy high frequencies between channels, which is not a panned voice.
+        freqs = np.linspace(0, SR / 2, D_centre.shape[0])
+        band = (freqs >= 150) & (freqs <= 4000)
+        mag_c = np.abs(D_centre)
+        e_c = float(np.sum(mag_c[band] ** 2))
+        strong = None
+        if e_c > 0:
+            strong = np.zeros(mag_c.shape, bool)
+            strong[band] = mag_c[band] > np.percentile(mag_c[band], 70)
+        for ch in t_layout.channels:
+            if ch in ("C", "LFE") or strong is None or strong.sum() < 50:
+                continue
+            T = own(target, t_layout, ch)
+            others = [o for o in (spec(s, t_layout, ch, gains_t) for s in coherent) if o is not None]
+            if not others:
+                continue
+            m_c, agree, est = shared_estimate(T, others, complex_out=True)
+            est = np.minimum(est, np.abs(T))
+            d_mask = np.sqrt(np.clip(1.0 - est ** 2 / (np.abs(T) ** 2 + EPS), 0.0, 1.0))
+            D = agree * (T - m_c) + (1.0 - agree) * (d_mask * T)
+            gt = _side_gain(np.abs(D), mag_c, strong)
+            if not (gt > 0).any():
+                continue
+            g = gains_t.get(quality.name, {}).get(ch, 1.0) if quality is not target else 1.0
+            d = _istft(gt[None, :] * D_centre, n) / max(g, 1e-3)
+            for oc, w in map_channel(ch, out_layout):
+                sides[:, out_layout.index(oc)] += w * d
+            side_found = True
 
     # 2) M&E in the quality source's layout (its own dialogue removed where others allow).
     q = quality if quality.name in data else max(avail, key=lambda s: s.score)
@@ -576,5 +689,5 @@ def _process_block(data, fracs, avail, target, quality, placement, t_layout, out
     bed = np.stack([_istft(bed_spec[c], n) for c in out_layout.channels], axis=1)
     rec = BlockRecord(0, 0, q.name, method_p, "rebuild", [s.name for s in avail],
                       {c: used.get(c, [q.name]) + ([method_p] if method_p else []) for c in out_layout.channels},
-                      separated)
-    return bed, dia.astype(np.float32), rec
+                      separated, side_found)
+    return bed, dia.astype(np.float32), rec, sides

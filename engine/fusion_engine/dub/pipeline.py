@@ -27,16 +27,17 @@ from ..layouts import LAYOUTS
 from ..mkvtools import MuxSpec, MuxTrack, inspect, mux
 from ..tools import ToolError
 from .audio import (
+    build_soundtrack,
     channel_levels,
     dialogue_channel_names,
     match_tone,
-    mix_lines,
     mono_mix,
     plan_length,
     render_line,
     split_dialogue,
     stretch,
     trim_silence,
+    voice_channels,
 )
 from .backends import DubUnavailable, check_backends
 from .lines import Line, assign_short_lines, available_time, choose_translation, cluster_speakers, make_lines
@@ -231,24 +232,28 @@ class DubPipeline:
 
     def _track(self, name: str) -> DecodedTrack:
         p = self.dir / f"{name}.wav"
-        if not (p.exists() and Path(str(p) + ".json").exists()) and name == "me" and (self.dir / "me.flac").exists():
-            # cleaned-up job: the music-and-effects track was kept as lossless FLAC
-            decode_track(str(self.dir / "me.flac"), 0, str(p), channels=LAYOUTS[self.state["data"]["layout"]].count,
-                         channel_layout=LAYOUTS[self.state["data"]["layout"]].ffmpeg)
+        if not (p.exists() and Path(str(p) + ".json").exists()):
+            lay = LAYOUTS[self.state["data"]["layout"]]
+            if name == "src":  # cleaned-up job: decode the film's track again
+                t = self.state["data"]["track"]
+                decode_track(self.spec.input.file, t["stream_index"], str(p), channels=t["channels"],
+                             channel_layout=t.get("channel_layout"))
+            elif name == "dialogue" and (self.dir / "dialogue.flac").exists():  # kept as lossless FLAC
+                decode_track(str(self.dir / "dialogue.flac"), 0, str(p), channels=lay.count, channel_layout=lay.ffmpeg)
         return DecodedTrack.load(str(p))
 
     def _dialogue_idx(self) -> list[int]:
         lay = LAYOUTS[self.state["data"]["layout"]]
         return [lay.index(c) for c in self.state["data"]["dialogue_channels"]]
 
-    def _voice_of(self, start_s: float, end_s: float) -> np.ndarray:
-        """The original dialogue (separated voice, mono) of a stretch of the film. Works after clean-up too."""
-        if Path(str(self.dir / "dialogue.wav") + ".json").exists() and (self.dir / "dialogue.wav").exists():
-            return mono_mix(self._read("dialogue", start_s, end_s), self._dialogue_idx())
-        p = self.dir / "dialogue_mono.flac"
-        info = sf.info(str(p))
-        s0, s1 = int(start_s * SR), min(info.frames, int(end_s * SR))
-        return sf.read(str(p), start=s0, stop=max(s0, s1), dtype="float32", always_2d=True)[0][:, 0]
+    def _voice_of(self, start_s: float, end_s: float, levels: list[float] | None = None) -> np.ndarray:
+        """The original voice of a stretch of the film, mono: the separated voice of the channels that carry
+        it, weighted by their level (works after clean-up too)."""
+        x = self._read("dialogue", start_s, end_s)
+        lv = np.asarray(levels or [], dtype=np.float32)
+        if lv.size == x.shape[1] and lv.sum() > 0:
+            return (x * (lv / lv.sum())[None, :]).sum(axis=1).astype(np.float32)
+        return mono_mix(x, self._dialogue_idx())
 
     def _read(self, name: str, start_s: float, end_s: float) -> np.ndarray:
         tr = self._track(name)
@@ -282,8 +287,7 @@ class DubPipeline:
         a, b = self._range()
         sep = self.backends.separator(self.spec.models.separation)
         try:
-            split_dialogue(src, sep, self.state["data"]["dialogue_channels"], str(self.dir / "dialogue.wav"),
-                           str(self.dir / "me.wav"), a, b,
+            split_dialogue(src, sep, self.state["data"]["dialogue_channels"], str(self.dir / "dialogue.wav"), a, b,
                            on_progress=lambda p: self._emit("separate", progress=p,
                                                             message="Taking the voices out of the soundtrack"),
                            cancelled=self.cancel.is_set)
@@ -319,9 +323,11 @@ class DubPipeline:
         for i, ln in enumerate(lines):
             self._check_cancel()
             dlg = self._read("dialogue", ln.start, ln.end)
-            ln.levels = [round(float(v), 6) for v in channel_levels(dlg)]
+            lv = voice_channels(channel_levels(dlg))
+            ln.levels = [round(float(v), 6) for v in lv]
             if ln.duration >= 0.8:
-                emb[ln.id] = model.embed(mono_mix(dlg, idx))
+                emb[ln.id] = model.embed((dlg * (lv / lv.sum())[None, :]).sum(axis=1) if lv.sum() > 0
+                                         else mono_mix(dlg, idx))
             if i % 20 == 0:
                 self._emit("speakers", progress=i / len(lines) * 100)
         if getattr(model, "kind", "") == "mfcc" and len(emb) > 2:
@@ -373,11 +379,11 @@ class DubPipeline:
         """A clean ~8 s sample of a speaker: their longest lines, joined with short pauses."""
         if speaker in cache:
             return cache[speaker]
-        own = sorted((ln for ln in lines if ln.speaker == speaker and ln.duration >= 1.0),
+        own = sorted((ln for ln in lines if ln.speaker == speaker and ln.duration >= 1.0 and not ln.keep_original),
                      key=lambda ln: -ln.duration) or [ln for ln in lines if ln.speaker == speaker]
         parts, texts, total = [], [], 0.0
         for ln in own:
-            seg = trim_silence(self._voice_of(ln.start, ln.end))
+            seg = trim_silence(self._voice_of(ln.start, ln.end, ln.levels))
             parts += [seg, np.zeros(int(0.25 * SR), np.float32)]
             texts.append(ln.source)
             total += len(seg) / SR
@@ -394,6 +400,9 @@ class DubPipeline:
         end = self.state["data"]["duration_s"]
         todo = []
         for i, ln in enumerate(lines):
+            if ln.keep_original:
+                ln.status, ln.error = "kept", ""
+                continue
             text = clean_for_speech(ln.telugu)
             if not text:
                 ln.status, ln.error = "failed", "No Telugu text"
@@ -413,7 +422,7 @@ class DubPipeline:
         for n, (i, text, target, note, key) in enumerate(todo):
             self._check_cancel()
             ln = lines[i]
-            orig = self._voice_of(ln.start, ln.end)
+            orig = self._voice_of(ln.start, ln.end, ln.levels)
             if ln.duration >= OWN_REF_MIN_S:
                 ref, ref_text = trim_silence(orig)[: int(10 * SR)], ln.source  # its own words: same emotion
             else:
@@ -450,42 +459,26 @@ class DubPipeline:
 
     def _stage_mix(self) -> None:
         lines = self.load_lines()
-        me = self._track("me")
-        placed = []
+        src, dialogue = self._track("src"), self._track("dialogue")
+        nch = LAYOUTS[src.layout].count
+        placed, windows = [], []
         for ln in lines:
             p = self.dir / "voices" / f"{ln.id:05d}.wav"
-            if ln.status != "voiced" or not p.exists():
-                continue
+            if ln.keep_original or ln.status != "voiced" or not p.exists():
+                continue  # not dubbed: the original voice stays exactly as it was
             y = sf.read(p, dtype="float32")[0]
-            levels = np.array(ln.levels or [0.0] * LAYOUTS[me.layout].count, dtype=np.float32)
-            if levels.max() <= 0:  # no measurable original voice: put it in the dialogue channels at a safe level
-                levels = np.zeros(LAYOUTS[me.layout].count, np.float32)
+            levels = np.array(ln.levels or [0.0] * nch, dtype=np.float32)
+            if levels.max() <= 0:  # no measurable original voice: dialogue channels at a safe level
+                levels = np.zeros(nch, np.float32)
                 levels[self._dialogue_idx()] = 0.1
             placed.append((int(round(ln.start * SR)), render_line(y, levels)))
-        mix_lines(me, placed, str(self.dir / "final.wav"), on_progress=lambda p: self._emit("mix", progress=p))
-        if self.spec.output.keep_stems:
-            silent = DecodedTrack.load(str(self.dir / "me.wav"))
-            self._telugu_stem(silent, placed)
+            windows.append((ln.start, ln.end, (levels > 0).astype(np.float32)))
+        keep = self.spec.output.keep_stems
+        build_soundtrack(src, dialogue, windows, placed, str(self.dir / "final.wav"),
+                         out_me=str(self.dir / "me.wav") if keep else None,
+                         out_telugu=str(self.dir / "telugu_dialogue.wav") if keep else None,
+                         on_progress=lambda p: self._emit("mix", progress=p))
         self.state["data"]["voiced_lines"] = len(placed)
-
-    def _telugu_stem(self, me: DecodedTrack, placed: list) -> None:
-        """Telugu dialogue alone (same channels), for checking or remixing elsewhere."""
-        from ..audio.io import AudioWriter, write_meta_for
-
-        lay = LAYOUTS[me.layout]
-        out = str(self.dir / "telugu_dialogue.wav")
-        buf_len = 10 * SR
-        placed = sorted(placed, key=lambda p: p[0])
-        with AudioWriter(out, lay.count) as w:
-            for pos in range(0, me.frames, buf_len):
-                n = min(buf_len, me.frames - pos)
-                x = np.zeros((n, lay.count), np.float32)
-                for st, a in placed:
-                    a0, a1 = max(st, pos), min(st + len(a), pos + n)
-                    if a1 > a0:
-                        x[a0 - pos:a1 - pos] += a[a0 - st:a1 - st]
-                w.write(x)
-        write_meta_for(out, me.layout, me.frames)
 
     def _out_base(self) -> str:
         src = Path(self.spec.input.file)
@@ -536,26 +529,16 @@ class DubPipeline:
         return None
 
     def _cleanup(self) -> int:
-        """Free space but keep what edits and the line players need: lines, voices and the M&E (as FLAC)."""
+        """Free space but keep what edits and the line players need: lines, voices and the separated original
+        voice (as lossless FLAC). The film's own track is decoded again from the film when needed."""
         freed = 0
         dlg = self.dir / "dialogue.wav"
-        if dlg.exists() and not (self.dir / "dialogue_mono.flac").exists():
-            # the separated voice, mono: needed to re-voice edited lines (reference and tone)
+        if dlg.exists() and not (self.dir / "dialogue.flac").exists():
             tr = DecodedTrack.load(str(dlg))
-            idx = self._dialogue_idx()
-            with AudioReader(tr) as rd, sf.SoundFile(str(self.dir / "dialogue_mono.flac"), "w", SR, 1,
-                                                     format="FLAC", subtype="PCM_24") as f:
-                for pos in range(0, tr.frames, 30 * SR):
-                    f.write(np.clip(mono_mix(rd.read(pos, min(30 * SR, tr.frames - pos)), idx), -1, 1))
-        me = self.dir / "me.wav"
-        if me.exists():
-            tr = DecodedTrack.load(str(me))
             if LAYOUTS[tr.layout].count <= 8:
-                encode(tr, "flac", str(self.dir / "me"))
-                freed += me.stat().st_size
-                me.unlink()
-                Path(str(me) + ".json").unlink(missing_ok=True)
-        for name in ("src", "dialogue", "final", "telugu_dialogue"):
+                encode(tr, "flac", str(self.dir / "dialogue"))
+        names = ["src", "final", "me", "telugu_dialogue"] + (["dialogue"] if (self.dir / "dialogue.flac").exists() else [])
+        for name in names:
             p = self.dir / f"{name}.wav"
             if p.exists():
                 freed += p.stat().st_size
