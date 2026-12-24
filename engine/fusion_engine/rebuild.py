@@ -375,7 +375,7 @@ def calibrate_gains(target: Source, sources: list[Source], domain: Layout, base:
 SHARED_CORR = 0.9  # channels this similar across versions carry no differing dialogue: copy, don't mask
 SIDE_DIALOGUE_DB = -14.0  # a panned voice outside the centre is kept only above this level re the centre voice
 SIDE_MIN_FRAMES = 47  # ... lasting at least ~0.5 s
-SIDE_CORR = 0.5  # ... and only where its leftover follows the centre voice over time (correlation of log spectra
+SIDE_CORR = 0.6  # ... and only where its leftover follows the centre voice over time (correlation of log spectra
                  # with each frequency's mean removed; on the test film a panned voice reached 0.8, other
                  # windows stayed at or below 0.32)
 SIDE_WIN = 94  # frames (~1 s) over which match and level are judged

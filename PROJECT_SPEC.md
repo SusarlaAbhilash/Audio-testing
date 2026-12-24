@@ -528,7 +528,7 @@ the block's first and last sample.
    that band. `_side_gain`: every 8 frames, over a sliding window of 94 frames (~1 s), correlation r of
    log|D_ch| and log|D_C| on the strong bins after removing each frequency's mean over the window (so the
    shared spectral tilt does not count) and level g = sqrt(Σ|D_ch|² / Σ|D_C|²) on those bins; kept where
-   r ≥ 0.5 (`SIDE_CORR`) and 20·log10 g ≥ −14 dB (`SIDE_DIALOGUE_DB`), runs shorter than 47 frames (~0.5 s,
+   r ≥ 0.6 (`SIDE_CORR`) and 20·log10 g ≥ −14 dB (`SIDE_DIALOGUE_DB`), runs shorter than 47 frames (~0.5 s,
    `SIDE_MIN_FRAMES`) dropped, interpolated per frame. The channel's dialogue = g(t)·D_C (rebuilt from the clean
    centre voice, so no codec noise is carried), divided by that channel's gain to the quality source, put into
    the output layout with `map_channel` (same channel if it exists; BL→SL→L, SL→BL→L, heights to the nearest
