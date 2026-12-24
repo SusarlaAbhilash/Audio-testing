@@ -161,6 +161,10 @@ def main() -> None:
     encode(out / "_hinp.wav", out / "movie_hindi_panned.mkv",
            ["-c:a", "eac3", "-b:a", "192k", "-metadata:s:a:0", "language=hin"], "5.1(side)")
 
+    # Hindi as Dolby TrueHD 5.1 (lossless; FFmpeg's experimental encoder, bit-exact): a Dolby lossless source.
+    encode(out / "_hin.wav", out / "movie_hindi_truehd.mkv",
+           ["-c:a", "truehd", "-strict", "-2", "-metadata:s:a:0", "language=hin"], "5.1(side)")
+
     # Tamil as DTS 5.1 (core, 1509 kbps): a DTS source, same timing as the Tamil track. FFmpeg's DTS encoder
     # is experimental (-strict -2); it is only used here to make a test input.
     sf.write(out / "_tamdts.wav", to_51(tam).astype(np.float32), SR, subtype="FLOAT")

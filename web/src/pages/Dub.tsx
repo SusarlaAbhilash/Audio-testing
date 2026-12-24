@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, DubSpec, fileName, MediaInfo, parseClock } from "../api";
+import { api, DubSpec, fileName, matchFormat, MediaInfo, parseClock } from "../api";
 import { Card, FileBrowser, Icon, Notice, PageHeader, Segmented, UploadButton } from "../components/ui";
 
 const LANG: Record<string, string> = { en: "English", eng: "English", hi: "Hindi", hin: "Hindi", te: "Telugu", tel: "Telugu" };
@@ -20,7 +20,7 @@ export default function Dub({ system }: { system: Record<string, any> | null }) 
   const [to, setTo] = useState("12:00");
   const [quality, setQuality] = useState<"fast" | "best">("fast");
   const [speedup, setSpeedup] = useState(1.25);
-  const [codec, setCodec] = useState<DubSpec["output"]["codec"]>("flac");
+  const [codec, setCodec] = useState<DubSpec["output"]["codec"]>("match");
   const [kbps, setKbps] = useState(640);
   const [muxInto, setMuxInto] = useState(true);
   const [keepOrig, setKeepOrig] = useState(true);
@@ -157,7 +157,9 @@ export default function Dub({ system }: { system: Record<string, any> | null }) 
         <div className="flex flex-wrap items-end gap-4">
           <label className="label">Format
             <select className="field" value={codec} onChange={(e) => setCodec(e.target.value as typeof codec)}>
+              <option value="match">Same kind as the film's track{sel ? ` → ${matchFormat(sel.codec, sel.bitrate_kbps, sel.channels ?? 2).label}` : ""} (recommended)</option>
               <option value="flac">Lossless FLAC, same channels as the film</option>
+              <option value="truehd">Dolby TrueHD, lossless (up to 5.1)</option>
               <option value="eac3">E-AC-3 (Dolby Digital Plus compatible), up to 5.1</option>
               <option value="ac3">AC-3 (Dolby Digital compatible), up to 5.1</option>
               <option value="pcm">PCM WAV, 24-bit</option>

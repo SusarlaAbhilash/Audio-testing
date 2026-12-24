@@ -431,6 +431,7 @@ def rebuild(
     on_progress: Callable[[float, str], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
     separator=None,
+    prefer_quality: str | None = None,
 ) -> dict:
     """Run the rebuild. Writes bed.wav (output layout) and dialogue.wav (mono). Returns a report.
 
@@ -440,7 +441,8 @@ def rebuild(
     wd = Path(work_dir)
     all_src = [target, *donors]
     t_layout = LAYOUTS[target.track.layout]
-    quality = max(all_src, key=lambda s: s.score)
+    quality = next((s for s in all_src if prefer_quality and s.name == prefer_quality), None) or \
+        max(all_src, key=lambda s: s.score)
     q_layout = LAYOUTS[quality.track.layout]
     placement = None
     if q_layout.name != out_layout.name and upmix_mode == "reference_guided":

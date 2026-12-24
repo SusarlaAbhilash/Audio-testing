@@ -500,7 +500,15 @@ class DubPipeline:
 
     def _stage_encode(self) -> None:
         final = DecodedTrack.load(str(self.dir / "final.wav"))
-        files = encode(final, self.spec.output.codec, self._out_base(), bitrate_kbps=self.spec.output.bitrate_kbps)
+        codec, kbps = self.spec.output.codec, self.spec.output.bitrate_kbps
+        if codec == "match":  # the same kind of track as the film's own (as free encoders allow)
+            from ..encode import match_format
+
+            t = self.state["data"]["track"]
+            codec, kbps, note = match_format(t["codec"], t.get("bitrate_kbps"), LAYOUTS[final.layout].count)
+            self.state["data"]["format"] = {"source_codec": t["codec"], "codec": codec, "bitrate_kbps": kbps,
+                                            "note": note}
+        files = encode(final, codec, self._out_base(), bitrate_kbps=kbps)
         self.state["outputs"] = [{"kind": "audio", "file": f} for f in files]
         if self.spec.output.keep_stems:
             stem_dir = Path(self._out_base() + "_stems")
@@ -519,7 +527,7 @@ class DubPipeline:
 
     def _stage_mux(self) -> str | None:
         target = self.spec.output.mux_into
-        if not target or self.spec.output.codec == "stems_714":
+        if not target or self.state["data"].get("format", {}).get("codec", self.spec.output.codec) == "stems_714":
             return "skipped"
         audio = next(o["file"] for o in self.state["outputs"] if o["kind"] == "audio")
         srt = next((o["file"] for o in self.state["outputs"] if o["kind"] == "subtitles"), None)

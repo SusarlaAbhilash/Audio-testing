@@ -69,6 +69,7 @@ Intended for personal use with files the user owns. The app never decrypts discs
 | --- | --- |
 | Sync | Detects speed differences (PAL 25 vs 23.976 fps, 24 vs 23.976, 25 vs 24), start delays, and cut or inserted scenes; aligns to a fraction of a sample. Tells classic PAL (pitch raised) from pitch-corrected PAL (pitch kept) and undoes each the right way: resampling or time-stretching. |
 | Source scoring | Scores each track 0–100 from codec, bitrate and measured high-frequency content. |
+| Cross-mix Dolby ⇄ DTS | Tracks are numbered (#1, #2, …) with a Dolby / DTS badge. Dialogue from one track, music and effects from another (`me_source`), in any Dolby/DTS combination. Output codec `match` (default) follows the main track (`follow_input`, default the dialogue track): TrueHD → TrueHD (lossless, ≤ 5.1), E-AC-3/AC-3 → the same at ≥ 640 kbps (≤ 5.1), DTS-HD MA → lossless FLAC (DTS-HD MA itself needs a licensed encoder), other DTS → FLAC; above 5.1 Dolby falls back to FLAC. |
 | DTS | Reads every DTS kind as a source: DTS (core), DTS-ES (6.1, decoded to 7.1), DTS 96/24, DTS-HD HRA, DTS-HD Master Audio (lossless), DTS Express, and DTS:X / DTS:X IMAX (detected and shown; their channel bed is used — object/height data needs a licensed decoder). DTS output is not offered: FFmpeg's free DTS encoder damages the LFE channel (see §8.11); results are FLAC/PCM, or 7.1.4 stems for a licensed DTS:X (or Atmos) encoder. |
 | Best-source rebuild | M&E from the highest-scored track; target dialogue extracted from the target track — from the centre and from every other channel it is panned into (left, right, surrounds, heights), and put back into the same channels. |
 | Reference-guided upmix | Uses the per-bin channel energy shares of a source that already has the output layout (e.g. 7.1) to place the better-sounding source's audio. Generic upmix only if no such source exists. |
@@ -166,7 +167,7 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 │   ├── start.ps1 / stop.ps1     Windows: start in the background (PID in jobs/server.pid) / stop
 │   ├── start.sh / stop.sh       macOS/Linux: the same
 │   └── make_test_set.py         synthetic multi-language test film with ground truth
-├── tests/                       pytest suite (44 tests; dub_fakes.py: stand-in dubbing models)
+├── tests/                       pytest suite (47 tests; dub_fakes.py: stand-in dubbing models)
 ├── docker/                      Dockerfile.cpu, Dockerfile.gpu, compose.yaml
 ├── models/registry.yaml         optional models, sources, licences
 ├── examples/job.json            example job
@@ -684,6 +685,13 @@ timestamps are in whole milliseconds), waveform correlation ≥ 0.95 (≈ 0.97 f
 
 ### 8.11 `encode.py`
 
+**Dolby TrueHD output** (`truehd`): FFmpeg's experimental TrueHD encoder (`-c:a truehd -strict -2
+-sample_fmt s32p`, `.thd`, up to 5.1(side)) was measured bit-exact on 24-bit 5.1 including LFE, also after
+muxing into MKV. `match_format(codec, kbps, channels)` / `family(codec)` (dolby: AC-3, E-AC-3, TrueHD; dts:
+DTS, DTS-ES, DTS 96/24, DTS-HD HRA, DTS-HD MA, DTS Express) implement the rules in the table of §2; the web
+client mirrors them (`api.ts matchFormat`). The fusion pipeline resolves `match` at encode time
+(`data.format = {follows, source_codec, codec, bitrate_kbps, note}`); the dub pipeline matches the film's track.
+
 **Why there is no DTS output.** FFmpeg's only DTS encoder (`dca`, experimental, `-strict -2`, at most 5.1(side))
 was measured: main channels decode well (SNR 22 dB on a noise-heavy test vs 15 dB for AC-3 640), but the LFE
 comes back 6.6–9.9 dB quieter depending on frequency (40–100 Hz) and at 80–100 Hz turns into 6–14 Hz rumble,
@@ -981,6 +989,7 @@ the new MKV. The user's original files are never modified.
     "bitrate_kbps": null,          // AC-3 / E-AC-3 only
     "mux_into": "D:/Movies/Movie (Hindi).mkv",   // a NEW MKV is written next to it
     "keep_original_audio": false,                 // true: also copy the film's own audio tracks into it
+    "follow_input": null,                         // codec "match": input whose format to follow (null: dialogue)
     "output_dir": null,            // default: folder of the dialogue film
     "track_name": null,
     "keep_stems": true
@@ -999,7 +1008,8 @@ the new MKV. The user's original files are never modified.
     "model": "mdx-voc-ft"          // "mdx-voc-ft" | "bs-roformer"
   },
   "quality_preset": "balanced",    // "fast" | "balanced" | "best" (reserved)
-  "execution": {"where": "local", "profile": "auto", "work_dir": null, "keep_working_files": false}
+  "execution": {"where": "local", "profile": "auto", "work_dir": null, "keep_working_files": false},
+  "me_source": null                // input index that supplies the music and effects (null: best-scored)
   // where: "local" | "server" | "hybrid" (hybrid = AI restoration on the configured server)
 }
 ```
@@ -1205,12 +1215,12 @@ with sizes, up button, remembers the last folder; folder-pick mode with "Use thi
 - **Versions:** `movie_tamil.mkv` 7.1 FLAC (reference timing); `movie_hindi.mkv` 5.1 E-AC-3 192 kbps,
   250 ms late, 2.5 s cut out at 53 % of the length; `movie_english.mkv` 5.1 AC-3 448 kbps, PAL speed-up
   (resampled by 23.976/25); `movie_german.mkv` 5.1 AC-3 448 kbps, dialogue seed 4, **pitch-corrected PAL**
-  (`rubberband=tempo=25/23.976`, Tamil timing); `movie_tamil_dts.mkv`: the Tamil mix as DTS 5.1 core 1509 kbps (FFmpeg's experimental encoder);
+  (`rubberband=tempo=25/23.976`, Tamil timing); `movie_hindi_truehd.mkv`: the Hindi mix as Dolby TrueHD 5.1 (lossless); `movie_tamil_dts.mkv`: the Tamil mix as DTS 5.1 core 1509 kbps (FFmpeg's experimental encoder);
   `movie_hindi_panned.mkv`: the Hindi track with its
   dialogue also in the left channel from 4 s to 12 s (C 0.8, L 0.6, 50 ms ramps). Each MKV carries a black MPEG-4 video track at 23.976 fps. Also writes
   `truth_me_71.wav`, `truth_dialogue_hin.wav`, `truth.json`.
 
-Test suite (`pytest -q`, 44 tests, builds a 30 s film once per run):
+Test suite (`pytest -q`, 47 tests, builds a 30 s film once per run):
 - **units:** restoration off by default; single dialogue role; 5.1 back-surround normalisation; 7.1→5.1 fold
   gains; drift maths; `xcorr_peak` and `gcc_phat` find a known lag; shared estimate removes one-off dialogue; separation off by default; separation trigger
   (`_disagreement`); remote config (file, env, bad URL, unreachable server).
@@ -1222,6 +1232,8 @@ Test suite (`pytest -q`, 44 tests, builds a 30 s film once per run):
   restoration (restore skipped, QC pass/warn, 8-channel output, MKV with the new default track); restoration
   preview produces both A/B files; a missing AI backend skips restoration with a warning; resume reruns only
   the unfinished stage.
+- **cross-mix:** `match_format` rules; TrueHD dialogue + DTS music-and-effects (`me_source`) → TrueHD track
+  in the MKV, rebuild report quality source = the DTS file; following the DTS track → FLAC.
 - **DTS:** every FFmpeg DTS profile name → kind and DTS:X flag (and Atmos for E-AC-3/TrueHD); DTS vs AC-3
   scores; 6.1 decoded to 7.1 with the back centre split; a fusion job with a DTS 5.1 source (scored above
   E-AC-3 192 kbps).

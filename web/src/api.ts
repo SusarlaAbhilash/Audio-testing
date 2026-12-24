@@ -26,7 +26,7 @@ export type DubSpec = {
   models: { asr: "small" | "medium" | "large-v3-turbo" | "large-v3"; translation: "indictrans2-dist" | "indictrans2-1b"; tts: "indicf5"; separation: "mdx-voc-ft" | "bs-roformer" };
   fit: { max_speedup: number; max_slowdown: number; overflow_s: number };
   dialogue_channels: "all" | "centre" | "all_front" | "auto";
-  output: { codec: "flac" | "pcm" | "eac3" | "ac3"; bitrate_kbps?: number | null; mux_into?: string | null; keep_original_audio: boolean; output_dir?: string | null; keep_stems: boolean };
+  output: { codec: "match" | "flac" | "pcm" | "truehd" | "eac3" | "ac3"; bitrate_kbps?: number | null; mux_into?: string | null; keep_original_audio: boolean; output_dir?: string | null; keep_stems: boolean };
   keep_working_files: boolean;
 };
 export type DubLine = {
@@ -41,8 +41,9 @@ export type JobSpec = {
   target_language?: string | null;
   output: {
     layout: "2.0" | "5.1" | "7.1" | "7.1.4";
-    codec: "flac" | "pcm" | "eac3" | "ac3" | "stems_714";
+    codec: "match" | "flac" | "pcm" | "truehd" | "eac3" | "ac3" | "stems_714";
     bitrate_kbps?: number | null; mux_into?: string | null; keep_original_audio?: boolean; output_dir?: string | null; keep_stems?: boolean;
+    follow_input?: number | null;
   };
   upmix: { mode: "reference_guided" | "generic" };
   dialogue_restoration: {
@@ -51,6 +52,7 @@ export type JobSpec = {
   };
   separation: { enabled: boolean; model: "mdx-voc-ft" | "bs-roformer" };
   quality_preset: "fast" | "balanced" | "best";
+  me_source?: number | null;
   execution: { where: "local" | "server" | "hybrid"; profile: "auto"; keep_working_files?: boolean };
 };
 
@@ -195,3 +197,28 @@ export function codecClass(codec: string): "lossless" | "lossy" | "" {
 
 export const SPATIAL_NOTE =
   "Object/height data (Atmos, DTS:X) is not decoded without a licensed decoder: the app uses the track's channel bed (e.g. 7.1).";
+
+export type Family = "dolby" | "dts" | "other";
+const DOLBY = ["AC-3", "E-AC-3", "TrueHD"];
+const DTS = ["DTS", "DTS-ES", "DTS 96/24", "DTS-HD HRA", "DTS-HD MA", "DTS Express"];
+export function family(codec: string): Family {
+  return DOLBY.includes(codec) ? "dolby" : DTS.includes(codec) ? "dts" : "other";
+}
+export const FAMILY_LABEL: Record<Family, string> = { dolby: "Dolby", dts: "DTS", other: "Other" };
+
+/** Same rules as the engine (encode.match_format): the closest format free encoders can write. */
+export function matchFormat(codec: string, kbps: number | null | undefined, channels: number): { codec: string; label: string; note: string } {
+  const big = channels > 6;
+  if (codec === "TrueHD") return big
+    ? { codec: "flac", label: "Lossless FLAC", note: "The free TrueHD encoder stops at 5.1, so 7.1 is written as lossless FLAC." }
+    : { codec: "truehd", label: "Dolby TrueHD (lossless)", note: "Same format as the main track." };
+  if (codec === "E-AC-3" || codec === "AC-3") {
+    if (big) return { codec: "flac", label: "Lossless FLAC", note: `The free ${codec} encoder stops at 5.1, so 7.1 is written as lossless FLAC.` };
+    const steps = codec === "AC-3" ? [448, 640] : [448, 640, 768, 1024];
+    const k = Math.max(640, steps.find((s) => s >= (kbps ?? 0)) ?? steps[steps.length - 1]);
+    return { codec: codec === "AC-3" ? "ac3" : "eac3", label: `${codec} ${k} kbps`, note: "Same format as the main track." };
+  }
+  if (codec === "DTS-HD MA") return { codec: "flac", label: "Lossless FLAC", note: "Same quality as DTS-HD Master Audio. Writing DTS-HD MA itself needs a licensed DTS encoder." };
+  if (DTS.includes(codec)) return { codec: "flac", label: "Lossless FLAC", note: "No free DTS encoder gives correct sound (FFmpeg's damages the LFE); FLAC keeps the full quality." };
+  return { codec: "flac", label: "Lossless FLAC", note: "" };
+}

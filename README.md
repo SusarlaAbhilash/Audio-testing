@@ -116,6 +116,22 @@ more lossy compression. The New job page shows the expected size before you star
 The MKV contains the video, the new audio track and the subtitles. Tick "Keep the film's original audio tracks
 too" if you also want the original audio in it.
 
+## Cross-mixing Dolby and DTS
+
+On **New fusion job** every track gets a number (#1, #2, …) and a **Dolby** or **DTS** badge. In the **Mix**
+box choose the dialogue track, the track for **music and effects**, and which track the **output format
+follows**. **Cross-mix with DTS…** (or with Dolby) adds a track of the other family and uses it for the music
+and effects. With **Match the main track** (the default) the result takes the main track's format:
+
+| Main track | Result |
+|---|---|
+| Dolby TrueHD | Dolby TrueHD, lossless (up to 5.1; 7.1 becomes lossless FLAC) |
+| E-AC-3 / AC-3 | the same codec at 640 kbps or more (up to 5.1) |
+| DTS-HD Master Audio | lossless FLAC: the same quality; DTS-HD MA itself needs a licensed DTS encoder |
+| other DTS | lossless FLAC (free DTS encoding damages the bass channel) |
+
+The format list shows the main track's family first; "Cross-format" shows the other family's options.
+
 ## DTS
 
 Every DTS kind works as a source: DTS 5.1, DTS-ES 6.1 (turned into 7.1), DTS 96/24, DTS-HD HRA, DTS-HD Master

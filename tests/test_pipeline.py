@@ -163,3 +163,36 @@ def test_dts_source(test_set, tmp_path):
     assert st["status"] == "done", st["error"]
     scores = st["data"]["scores"]
     assert scores["src1"]["score"] > scores["src0"]["score"]  # DTS 1509 kbps beats E-AC-3 192 kbps
+
+
+def test_cross_mix_truehd_dialogue_with_dts_effects(test_set, tmp_path):
+    """Dolby TrueHD dialogue track + music and effects taken from a DTS track: the result follows the main
+    (TrueHD) track and is written as a real, lossless TrueHD track in the MKV."""
+    from fusion_engine.mkvtools import inspect
+
+    main = str(test_set / "movie_hindi_truehd.mkv")
+    assert inspect(main).audio()[0].codec == "TrueHD"
+    spec = JobSpec.model_validate({
+        "inputs": [{"file": main, "track": 1, "role": "dialogue"},
+                   {"file": str(test_set / "movie_tamil_dts.mkv"), "track": 1}],
+        "me_source": 1,
+        "output": {"layout": "5.1", "codec": "match", "output_dir": str(tmp_path / "out"), "mux_into": main}})
+    st = Pipeline(spec, tmp_path / "job").run()
+    assert st["status"] == "done", st["error"]
+    assert st["data"]["format"]["codec"] == "truehd"
+    audio = next(o["file"] for o in st["outputs"] if o["kind"] == "audio")
+    assert audio.endswith(".thd")
+    rb = json.loads((tmp_path / "job" / "rebuild_report.json").read_text())
+    assert "movie_tamil_dts.mkv" in rb["quality_source"]  # effects from the DTS track, as chosen
+    mkv = next(o["file"] for o in st["outputs"] if o["kind"] == "mkv")
+    assert inspect(mkv).audio()[0].codec == "TrueHD"
+
+
+def test_follow_dts_track_gives_lossless_flac(test_set, tmp_path):
+    spec = JobSpec.model_validate({
+        "inputs": [{"file": str(test_set / "movie_hindi.mkv"), "track": 1, "role": "dialogue"},
+                   {"file": str(test_set / "movie_tamil_dts.mkv"), "track": 1}],
+        "output": {"layout": "5.1", "codec": "match", "follow_input": 1, "output_dir": str(tmp_path / "out")}})
+    st = Pipeline(spec, tmp_path / "job").run()
+    assert st["status"] == "done", st["error"]
+    assert st["data"]["format"]["codec"] == "flac" and st["data"]["format"]["source_codec"] == "DTS"

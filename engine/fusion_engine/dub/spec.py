@@ -37,7 +37,7 @@ class DubFit(BaseModel):
 
 
 class DubOutput(BaseModel):
-    codec: OutputCodec = "flac"
+    codec: OutputCodec = "match"  # the same kind of track as the film's (TrueHD, E-AC-3, AC-3; else lossless FLAC)
     bitrate_kbps: int | None = None
     mux_into: str | None = Field(default=None, description="Video/MKV to add the Telugu track to (new file)")
     keep_original_audio: bool = False

@@ -136,3 +136,17 @@ def test_dts_es_61_decodes_to_71(tmp_path):
     for out_c, in_c, g in ((0, 0, 1), (1, 1, 1), (2, 2, 1), (3, 3, 1), (4, 4, 0.7071), (5, 4, 0.7071),
                            (6, 5, 1), (7, 6, 1)):
         assert np.allclose(y[1000:-1000, out_c], g * x[1000:-1000, in_c], atol=2e-3), out_c
+
+
+def test_match_format_follows_the_main_track():
+    from fusion_engine.encode import family, match_format
+
+    assert family("TrueHD") == "dolby" and family("DTS-HD MA") == "dts" and family("FLAC") == "other"
+    assert match_format("TrueHD", None, 6)[0] == "truehd"
+    assert match_format("TrueHD", None, 8)[0] == "flac"  # free TrueHD encoder stops at 5.1
+    assert match_format("E-AC-3", 192, 6)[:2] == ("eac3", 640)
+    assert match_format("E-AC-3", 1024, 6)[:2] == ("eac3", 1024)
+    assert match_format("AC-3", 448, 6)[:2] == ("ac3", 640)
+    codec, _, note = match_format("DTS-HD MA", None, 8)
+    assert codec == "flac" and "licensed DTS" in note
+    assert match_format("DTS", 1509, 6)[0] == "flac"

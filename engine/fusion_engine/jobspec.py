@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 Role = Literal["dialogue", "donor", "auto"]
-OutputCodec = Literal["flac", "pcm", "eac3", "ac3", "stems_714"]
+OutputCodec = Literal["match", "flac", "pcm", "truehd", "eac3", "ac3", "stems_714"]
 UpmixMode = Literal["reference_guided", "generic"]
 Where = Literal["local", "server", "hybrid"]
 
@@ -25,6 +25,8 @@ class OutputSpec(BaseModel):
     bitrate_kbps: int | None = Field(default=None, description="Only for AC-3 / E-AC-3")
     mux_into: str | None = Field(default=None, description="MKV to add the result to (written to a new file)")
     keep_original_audio: bool = Field(default=False, description="Also copy the dialogue film's own audio tracks into the MKV")
+    follow_input: int | None = Field(default=None, description="With codec 'match': the input (index) whose format the "
+                                                               "result follows; default the dialogue input")
     output_dir: str | None = None
     track_name: str | None = None
     keep_stems: bool = True
@@ -69,6 +71,8 @@ class JobSpec(BaseModel):
     separation: SeparationSpec = SeparationSpec()
     quality_preset: Literal["fast", "balanced", "best"] = "balanced"
     execution: ExecutionSpec = ExecutionSpec()
+    me_source: int | None = Field(default=None, description="Input (index) that supplies the music and effects; "
+                                                            "default: the best-scored source")
 
     @field_validator("inputs")
     @classmethod

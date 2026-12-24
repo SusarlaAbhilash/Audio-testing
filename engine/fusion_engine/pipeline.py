@@ -227,6 +227,30 @@ class Pipeline:
                                  score, phase_ok=not stretched))
         return target, donors
 
+    def _me_name(self) -> str | None:
+        """Source name of the input chosen to supply the music and effects (None: best-scored source)."""
+        i = self.spec.me_source
+        if i is None or not (0 <= i < len(self._tracks())):
+            return None
+        t = self._tracks()[i]
+        return f"{t.get('language') or t['key']} ({Path(t['file']).name})"
+
+    def _output_format(self) -> tuple[str, int | None]:
+        """The codec and bitrate to write; resolves 'match' from the main track (follow_input, else dialogue)."""
+        out = self.spec.output
+        if out.codec != "match":
+            return out.codec, out.bitrate_kbps
+        from .encode import match_format
+
+        tracks = self._tracks()
+        i = out.follow_input if out.follow_input is not None and 0 <= out.follow_input < len(tracks) else None
+        t = tracks[i] if i is not None else next(t for t in tracks if t["key"] == self.state["data"]["target"])
+        codec, kbps, note = match_format(t["info"]["codec"], t["info"].get("bitrate_kbps"),
+                                         LAYOUTS[self.spec.output.layout].count)
+        self.state["data"]["format"] = {"follows": t["key"], "source_codec": t["info"]["codec"], "codec": codec,
+                                        "bitrate_kbps": kbps, "note": note}
+        return codec, kbps
+
     def _stage_rebuild(self) -> None:
         target, donors = self._sources()
         separator = None
@@ -242,7 +266,7 @@ class Pipeline:
             rep = rebuild(target, donors, LAYOUTS[self.spec.output.layout], str(self.dir),
                           upmix_mode=self.spec.upmix.mode, block_seconds=self.profile.block_seconds,
                           on_progress=lambda p, m: self._emit("rebuild", progress=p, message=m),
-                          cancelled=self.cancel.is_set, separator=separator)
+                          cancelled=self.cancel.is_set, separator=separator, prefer_quality=self._me_name())
         except Exception as exc:
             from .separate import SeparationUnavailable
 
@@ -252,7 +276,7 @@ class Pipeline:
             rep = rebuild(target, donors, LAYOUTS[self.spec.output.layout], str(self.dir),
                           upmix_mode=self.spec.upmix.mode, block_seconds=self.profile.block_seconds,
                           on_progress=lambda p, m: self._emit("rebuild", progress=p, message=m),
-                          cancelled=self.cancel.is_set)
+                          cancelled=self.cancel.is_set, prefer_quality=self._me_name())
         finally:
             if separator is not None:
                 separator.close()
@@ -389,10 +413,10 @@ class Pipeline:
     def _stage_encode(self) -> None:
         self._out_dir().mkdir(parents=True, exist_ok=True)
         final = DecodedTrack.load(str(self.dir / "final.wav"))
-        codec = self.spec.output.codec
+        codec, kbps = self._output_format()
         if codec == "stems_714" and final.layout != "7.1.4":
             raise ValueError("Atmos stems need the 7.1.4 output layout")
-        files = encode(final, codec, self._out_base(), bitrate_kbps=self.spec.output.bitrate_kbps)
+        files = encode(final, codec, self._out_base(), bitrate_kbps=kbps)
         self.state["outputs"] += [{"kind": "audio", "file": f} for f in files]
         if self.spec.output.keep_stems:
             stem_dir = Path(self._out_base() + "_stems")
@@ -423,7 +447,7 @@ class Pipeline:
         if not target_file:
             return "skipped"
         audio = next(o["file"] for o in self.state["outputs"] if o["kind"] == "audio")
-        if self.spec.output.codec == "stems_714":
+        if self._output_format()[0] == "stems_714":
             return "skipped"
         info = inspect(target_file)
         tgt = next(t for t in self._tracks() if t["key"] == self.state["data"]["target"])
