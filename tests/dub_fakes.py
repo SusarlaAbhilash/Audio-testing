@@ -27,6 +27,8 @@ LINES = [  # start, end, speaker f0, channel gains (L, R, C, LFE, SL, SR)
     (31.0, 33.0, 220, (0, 0.8, 0, 0, 0, 0)),  # off-screen: only in the right channel
 ]
 DUR = 40.0
+# background chatter (another voice, never transcribed) in the right surround, overlapping line 5
+BACKGROUND = (24.0, 30.0, 170, 5, 0.3)  # start, end, f0, channel, gain
 
 
 def voice(f0: float, n: int, seed: int = 0) -> np.ndarray:
@@ -62,6 +64,9 @@ def make_film(folder: Path) -> tuple[Path, np.ndarray, np.ndarray]:
         v[-fade:] *= np.linspace(1, 0, fade)
         for c, gc in enumerate(g):
             dlg[s0:s1, c] += gc * v
+    a, b, f0, c, g = BACKGROUND
+    s0, s1 = int(a * SR), int(b * SR)
+    me[s0:s1, c] += g * band(voice(f0, s1 - s0, 99))  # part of the film's sound: must stay
     wav = folder / "film.wav"
     sf.write(wav, me + dlg, SR, subtype="FLOAT")
     mkv = folder / "film.mkv"

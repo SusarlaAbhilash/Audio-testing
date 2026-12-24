@@ -45,6 +45,38 @@ def voice_channels(levels: np.ndarray) -> np.ndarray:
     return lv
 
 
+SAME_VOICE_CORR = 0.6  # another channel carries the line's own voice only if it follows the main channel this closely
+
+
+def same_voice_levels(dialogue: np.ndarray, levels: np.ndarray) -> np.ndarray:
+    """Keep only the channels that carry the line's OWN voice: the main (loudest) voice channel, plus channels
+    whose separated voice follows it word for word (a panned actor). Channels with other voices - a crowd,
+    background chatter, an announcement in the surrounds - are set to 0, so they are neither removed nor
+    replaced: they stay exactly as in the film."""
+    lv = np.asarray(levels, dtype=np.float32).copy()
+    if lv.size == 0 or lv.max() <= 0 or len(dialogue) < 4096:
+        return lv
+    main = int(np.argmax(lv))
+    f, _, M = stft(dialogue[:, main], SR, nperseg=2048, noverlap=1536)
+    band = (f >= 150) & (f <= 4000)
+    lm = np.log(np.abs(M[band]) + 1e-7)
+    strong = lm > np.percentile(lm, 70)
+    if strong.sum() < 40:
+        return lv
+    lm_c = lm - lm.mean(axis=1, keepdims=True)
+    for c in range(len(lv)):
+        if c == main or lv[c] <= 0:
+            continue
+        _, _, X = stft(dialogue[:, c], SR, nperseg=2048, noverlap=1536)
+        lx = np.log(np.abs(X[band]) + 1e-7)
+        lx_c = lx - lx.mean(axis=1, keepdims=True)
+        a, b = lx_c[strong], lm_c[strong]
+        r = float(np.corrcoef(a, b)[0, 1]) if a.std() > 0 and b.std() > 0 else 0.0
+        if r < SAME_VOICE_CORR:
+            lv[c] = 0.0
+    return lv
+
+
 def split_dialogue(track: DecodedTrack, separator, channels: list[str], out_dialogue: str,
                    start_s: float = 0.0, end_s: float | None = None,
                    on_progress: Callable[[float], None] | None = None,

@@ -34,6 +34,7 @@ from .audio import (
     mono_mix,
     plan_length,
     render_line,
+    same_voice_levels,
     split_dialogue,
     stretch,
     trim_silence,
@@ -295,9 +296,19 @@ class DubPipeline:
             if hasattr(sep, "close"):
                 sep.close()
 
+    def _transcribe_mix(self, x: np.ndarray) -> np.ndarray:
+        """Mono for the recogniser: centre first, front sides less, surrounds and heights little, so background
+        voices in the surrounds do not confuse it."""
+        lay = LAYOUTS[self.state["data"]["layout"]]
+        w = np.array([1.0 if c == "C" else 0.6 if c in ("L", "R") else 0.25 for c in lay.channels], np.float32)
+        w[[i for i in range(lay.count) if i not in self._dialogue_idx()]] = 0.0
+        if lay.name in ("1.0", "2.0"):
+            w[self._dialogue_idx()] = 1.0
+        return (x * (w / w.sum())[None, :]).sum(axis=1).astype(np.float32)
+
     def _stage_transcribe(self) -> None:
         a, b = self._range()
-        x = mono_mix(self._read("dialogue", a, b), self._dialogue_idx())
+        x = self._transcribe_mix(self._read("dialogue", a, b))
         x16 = soxr.resample(x, SR, 16000, quality="HQ").astype(np.float32)
         asr = self.backends.transcriber(self.spec.models.asr)
         lang = self.spec.source_language
@@ -323,7 +334,7 @@ class DubPipeline:
         for i, ln in enumerate(lines):
             self._check_cancel()
             dlg = self._read("dialogue", ln.start, ln.end)
-            lv = voice_channels(channel_levels(dlg))
+            lv = same_voice_levels(dlg, voice_channels(channel_levels(dlg)))
             ln.levels = [round(float(v), 6) for v in lv]
             if ln.duration >= 0.8:
                 emb[ln.id] = model.embed((dlg * (lv / lv.sum())[None, :]).sum(axis=1) if lv.sum() > 0

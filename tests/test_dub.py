@@ -78,6 +78,9 @@ def test_full_dub_keeps_effects_voices_and_channels(film, tmp_path):
             orig = active_rms(band(x[_sl(a, b), c]))
             dub = active_rms(band(t[:, c]))
             assert dub == pytest.approx(orig, rel=0.1, abs=3e-3), (ln.id, CH[c], orig, dub)
+    # background chatter in the right surround during line 5 (its actor is in C and SL) stays untouched
+    assert lines[4].levels[5] == 0 and lines[4].levels[4] > 0 and lines[4].levels[2] > 0
+    assert np.abs(x[_sl(24.0, 30.0), 5] - y[_sl(24.0, 30.0), 5]).max() < 1e-5
     # after a short Telugu line ends, the original voice is gone too (line 2: 7.0-9.5 s)
     ln2 = lines[1]
     after = y[_sl(ln2.start + ln2.fit["final_s"] + 0.05, 9.45), 2]

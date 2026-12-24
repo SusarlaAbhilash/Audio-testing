@@ -817,6 +817,11 @@ speaker. `available_time(i) = duration + min(overflow_s, gap to next line − 0.
   writes `dialogue.wav` (separated voice in those channels, 0 elsewhere and outside the range).
 - `voice_channels(levels)`: a channel carries a line's voice when its level ≥ 0.1 × the loudest channel's
   (`VOICE_GATE`); lower ones (separation leftovers) are set to 0.
+- `same_voice_levels(dialogue, levels)`: keeps only the line's OWN voice: the main (loudest) channel plus
+  channels whose separated voice follows it word for word — 2048-point STFT (75 % overlap), 150 Hz–4 kHz,
+  log magnitudes with each frequency's mean removed, correlation on the main channel's top-30 % bins
+  ≥ 0.6 (`SAME_VOICE_CORR`). Other channels (crowd, chatter, announcements) get level 0: neither removed nor
+  replaced. Limit: another voice in the SAME channel at the same moment is partly removed with the actor.
 - `removal_mask(windows, pos, n, channels)` and `build_soundtrack(src, dialogue, windows, placed, final, me,
   telugu)`: `final = original − mask × separated voice + Telugu lines`, where the mask is 1 only from 0.1 s
   before to 0.1 s after each **dubbed** line (40 ms ramps) and only in that line's voice channels. Everything
@@ -836,8 +841,9 @@ speaker. `available_time(i) = duration + min(overflow_s, gap to next line − 0.
 
 **Pipeline (`DubPipeline`).** State in `state.json` like a fusion job (plus `kind: "dub"`), lines in
 `lines.json`. Stages and weights: inspect 1 (checks packages), decode 4 (`src.wav`), separate 25, transcribe
-12 (mono mix of the dialogue channels over the range → 16 kHz → Whisper; auto language must be en or hi;
-`make_lines` with the range start as offset), speakers 3 (levels per line = `voice_channels(channel_levels(separated voice))`; embeddings of lines ≥ 0.8 s
+12 (weighted mono of the separated voice over the range — C 1.0, L/R 0.6, others 0.25, so background
+voices in the surrounds do not confuse the recogniser; stereo/mono equal — → 16 kHz → Whisper; auto language must be en or hi;
+`make_lines` with the range start as offset), speakers 3 (levels per line = `same_voice_levels(voice, voice_channels(channel_levels(voice)))`; embeddings of lines ≥ 0.8 s
 from the level-weighted voice; the
 MFCC fingerprints are z-scored over the film and re-normalised; clustering uses lines ≥ 1.5 s with threshold
 0.55 for ECAPA, 0.9 for MFCC; speakers `{S1: {name: "Speaker 1", lines, seconds}}`), translate 8 (batches
@@ -872,7 +878,7 @@ stops with status `review` and the stage waiting), voice 35, mix 6, encode 4, mu
 Measured with stand-in models on the synthetic 5.1 film (tests): lines and times exact, two voices told apart
 (MFCC fallback), every channel outside the dubbed lines identical to the original (< 1e-5), LFE always
 identical, each Telugu line at the original level in exactly its channels (± 10 %): C only, L 0.5 + C 0.7,
-C 0.5 + SL 0.6, and R only (off-screen); the original voice gone after a shorter Telugu line; a line kept
+C 0.5 + SL 0.6, and R only (off-screen); background chatter in SR during the C+SL line left untouched; the original voice gone after a shorter Telugu line; a line kept
 original identical to the original; outside a range identical to the original.
 
 ## 9. The pipeline (job runner)
