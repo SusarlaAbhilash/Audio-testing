@@ -318,6 +318,167 @@ def create_job(spec: JobSpec) -> dict:
     return {"job_id": job.id}
 
 
+# ------------------------------------------------------------------ AI dubbing
+
+@app.get("/api/v1/dub/check", dependencies=[api])
+def dub_check() -> dict:
+    """What dubbing still needs on this computer, and where the models would run."""
+    from fusion_engine.dub.backends import check_backends, torch_device
+
+    missing = check_backends("auto")
+    dev = "cpu"
+    if not missing:
+        try:
+            dev = torch_device()
+        except Exception:
+            pass
+    return {"missing": missing, "device": dev, "install": "pip install -r requirements-dub.txt"}
+
+
+@app.post("/api/v1/dub", dependencies=[api])
+def create_dub(body: dict) -> dict:
+    from fusion_engine.dub.spec import DubSpec
+
+    try:
+        spec = DubSpec.model_validate(body)
+    except ValueError as exc:
+        raise HTTPException(422, {"code": "bad_spec", "message": str(exc)}) from exc
+    settings.allowed(spec.input.file)
+    if spec.output.mux_into:
+        settings.allowed(spec.output.mux_into)
+    if spec.output.output_dir:
+        settings.allowed(spec.output.output_dir)
+    job = manager.create("dub", spec.model_dump())
+    return {"job_id": job.id}
+
+
+def _dub_job(job_id: str):
+    job = _job(job_id)
+    if job.kind != "dub":
+        raise HTTPException(400, {"code": "not_dub", "message": "Not a dubbing job"})
+    return job
+
+
+@app.get("/api/v1/jobs/{job_id}/lines", dependencies=[api])
+def dub_lines(job_id: str) -> dict:
+    from fusion_engine.dub.pipeline import load_lines
+
+    job = _dub_job(job_id)
+    st = job.state()
+    data = st.get("data", {})
+    return {"status": st.get("status"), "language": data.get("language"), "speakers": data.get("speakers", {}),
+            "lines": [ln.as_dict() for ln in load_lines(job.dir)], "layout": data.get("layout"),
+            "dialogue_channels": data.get("dialogue_channels", [])}
+
+
+class LineEdit(BaseModel):
+    telugu: str | None = None
+    speaker: str | None = None
+    start: float | None = None
+    end: float | None = None
+
+
+@app.patch("/api/v1/jobs/{job_id}/lines/{line_id}", dependencies=[api])
+def dub_edit_line(job_id: str, line_id: int, body: LineEdit) -> dict:
+    from fusion_engine.dub.pipeline import load_lines, save_lines
+
+    job = _dub_job(job_id)
+    if job.state().get("status") in ("running", "queued"):
+        raise HTTPException(409, {"code": "running", "message": "Wait until the job pauses or finishes"})
+    lines = load_lines(job.dir)
+    ln = next((x for x in lines if x.id == line_id), None)
+    if not ln:
+        raise HTTPException(404, {"code": "no_line", "message": f"No line {line_id}"})
+    if body.telugu is not None and body.telugu.strip() != ln.telugu:
+        ln.telugu, ln.edited, ln.status = body.telugu.strip(), True, "translated"
+    if body.speaker is not None:
+        if body.speaker not in job.state().get("data", {}).get("speakers", {}):
+            raise HTTPException(400, {"code": "no_speaker", "message": f"No speaker {body.speaker}"})
+        ln.speaker = body.speaker
+    if body.start is not None or body.end is not None:
+        s, e = body.start if body.start is not None else ln.start, body.end if body.end is not None else ln.end
+        if not 0 <= s < e:
+            raise HTTPException(400, {"code": "bad_time", "message": "The line must end after it starts"})
+        ln.start, ln.end = round(s, 3), round(e, 3)
+    save_lines(job.dir, lines)
+    return ln.as_dict()
+
+
+class SpeakerEdit(BaseModel):
+    name: str
+
+
+@app.patch("/api/v1/jobs/{job_id}/speakers/{speaker_id}", dependencies=[api])
+def dub_edit_speaker(job_id: str, speaker_id: str, body: SpeakerEdit) -> dict:
+    job = _dub_job(job_id)
+    p = job.dir / "state.json"
+    st = json.loads(p.read_text(encoding="utf-8"))
+    sp = st.get("data", {}).get("speakers", {})
+    if speaker_id not in sp:
+        raise HTTPException(404, {"code": "no_speaker", "message": f"No speaker {speaker_id}"})
+    sp[speaker_id]["name"] = body.name.strip() or sp[speaker_id]["name"]
+    p.write_text(json.dumps(st, indent=2, ensure_ascii=False), encoding="utf-8")
+    return sp[speaker_id]
+
+
+@app.post("/api/v1/jobs/{job_id}/apply", dependencies=[api])
+def dub_apply(job_id: str) -> dict:
+    """Create the Telugu voices after review, or apply line edits to a finished dub (changed lines only)."""
+    from fusion_engine.dub.pipeline import DubPipeline
+    from fusion_engine.dub.spec import DubSpec
+
+    job = _dub_job(job_id)
+    st = job.state()
+    if st.get("status") in ("running", "queued"):
+        raise HTTPException(409, {"code": "running", "message": "The job is already running"})
+    if st.get("stages", {}).get("translate", {}).get("status") != "done":
+        raise HTTPException(409, {"code": "not_ready", "message": "The lines are not translated yet"})
+    DubPipeline(DubSpec.model_validate(job.payload), job.dir).mark_for_rebuild()
+    manager.resume(job)
+    return {"ok": True}
+
+
+@app.get("/api/v1/jobs/{job_id}/lines/{line_id}/audio", dependencies=[api])
+def dub_line_audio(job_id: str, line_id: int, which: str = Query("telugu", pattern="^(telugu|original)$")
+                   ) -> Response:
+    """A line's original (English/Hindi) dialogue or its Telugu voice, as a short WAV for the review table."""
+    from fusion_engine.dub.pipeline import load_lines
+
+    job = _dub_job(job_id)
+    ln = next((x for x in load_lines(job.dir) if x.id == line_id), None)
+    if not ln:
+        raise HTTPException(404, {"code": "no_line", "message": f"No line {line_id}"})
+    if which == "telugu":
+        p = job.dir / "voices" / f"{line_id:05d}.wav"
+        if not p.exists():
+            raise HTTPException(404, {"code": "not_voiced", "message": "This line has no Telugu voice yet"})
+        x = sf.read(p, dtype="float32")[0]
+    else:
+        a, b = max(0.0, ln.start - 0.15), ln.end + 0.15
+        src = job.dir / "dialogue.wav"
+        if Path(str(src) + ".json").exists():  # the separated voice alone: easiest to follow
+            tr = DecodedTrack.load(str(src))
+            with AudioReader(tr) as rd:
+                y = rd.read(int(a * SR), int((b - a) * SR))
+            x = y.sum(axis=1)
+        elif (job.dir / "dialogue_mono.flac").exists():  # cleaned up: the kept mono voice track
+            info = sf.info(str(job.dir / "dialogue_mono.flac"))
+            s0 = int(a * SR)
+            x = sf.read(str(job.dir / "dialogue_mono.flac"), start=s0, stop=min(info.frames, int(b * SR)),
+                        dtype="float32", always_2d=True)[0][:, 0]
+        else:  # decode the film itself
+            from fusion_engine.cleanup import _decode_clip
+
+            t = job.state()["data"]["track"]
+            x = _decode_clip(job.payload["input"]["file"], f"0:{t['stream_index']}", a, b - a).mean(axis=1)
+    peak = float(np.abs(x).max()) if len(x) else 0.0
+    if peak > 0:
+        x = x / peak * 0.9
+    buf = io.BytesIO()
+    sf.write(buf, x.astype(np.float32), SR, format="WAV", subtype="PCM_16")
+    return Response(buf.getvalue(), media_type="audio/wav")
+
+
 @app.get("/api/v1/jobs", dependencies=[api])
 def list_jobs() -> list[dict]:
     return manager.list()
@@ -338,8 +499,8 @@ def cancel_job(job_id: str) -> dict:
 @app.post("/api/v1/jobs/{job_id}/resume", dependencies=[api])
 def resume_job(job_id: str) -> dict:
     job = _job(job_id)
-    if job.kind != "fusion":
-        raise HTTPException(400, {"code": "not_resumable", "message": "Only fusion jobs can be resumed"})
+    if job.kind not in ("fusion", "dub"):
+        raise HTTPException(400, {"code": "not_resumable", "message": "Only fusion and dubbing jobs can be resumed"})
     manager.resume(job)
     return {"ok": True}
 
@@ -363,6 +524,15 @@ def cleanup_job(job_id: str) -> dict:
     job = _job(job_id)
     if job.state().get("status") in ("running", "queued"):
         raise HTTPException(409, {"code": "running", "message": "Wait for the job to finish first"})
+    if job.kind == "dub":  # keep the lines, voices and music-and-effects needed to edit lines later
+        from fusion_engine.dub.pipeline import DubPipeline
+        from fusion_engine.dub.spec import DubSpec
+
+        p = DubPipeline(DubSpec.model_validate(job.payload), job.dir)
+        freed = p._cleanup()
+        p.state["data"]["cleaned"] = {"bytes": freed + p.state["data"].get("cleaned", {}).get("bytes", 0)}
+        p._save()
+        return {"freed_bytes": freed}
     return {"freed_bytes": cleanup_job_dir(job.dir)}
 
 

@@ -116,6 +116,28 @@ more lossy compression. The New job page shows the expected size before you star
 The MKV contains the video, the new audio track and the subtitles. Tick "Keep the film's original audio tracks
 too" if you also want the original audio in it.
 
+## AI dubbing to Telugu
+
+Open **AI dubbing (Telugu)**, pick an English or Hindi film, and choose:
+- **Let me review the lines** (stops after translation so you can fix the Telugu, rename speakers and pick
+  the right speaker per line) or **Fully automatic**;
+- **Only a part** (try 2 minutes first) or the whole film.
+
+What happens: the dialogue is separated from the music and effects in each channel; the speech is
+transcribed and cut into numbered lines with their start and end times; lines are grouped by speaker;
+each line is translated into Telugu (the version that best fits the line's time is chosen) and spoken in
+that actor's own voice, cloned from the film; each Telugu line is fitted to start and end where the
+original did, matched in tone and level, and put back into the same channels (for example 5.1 centre, or
+left and centre if the voice was panned). Music and effects are not touched. You get the Telugu track,
+stems, a Telugu subtitle file and, if you like, an MKV copy of the film with the Telugu track.
+
+Install once: `pip install -r requirements-dub.txt` (inside `.venv`). The models (about 3 GB) download the
+first time and then work offline. On a laptop CPU a minute of film takes very roughly 6–12 minutes,
+mostly for the Telugu voices; a GPU with 4 GB or more, or a server, is much faster.
+
+After a dub you can still edit any line and press **Re-voice changed lines**: only those lines are made
+again. Video lip movement is not changed; lines are timed to the original mouth movements.
+
 ## Command line
 
 ```bash

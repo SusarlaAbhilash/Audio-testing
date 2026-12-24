@@ -15,6 +15,7 @@ export function Icon({ name, size = 18 }: { name: string; size?: number }) {
     case "x": return <svg {...p}><path d="M6 6l12 12M18 6L6 18" /></svg>;
     case "up": return <svg {...p}><path d="M12 19V5M5 12l7-7 7 7" /></svg>;
     case "down": return <svg {...p}><path d="M12 5v14M5 12l7 7 7-7" /></svg>;
+    case "mic": return <svg {...p}><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>;
     case "alert": return <svg {...p}><path d="M12 3l10 18H2z" /><path d="M12 10v5M12 18v.5" /></svg>;
     default: return null;
   }

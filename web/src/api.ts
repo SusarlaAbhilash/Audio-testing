@@ -17,6 +17,24 @@ export type JobState = {
 };
 export type JobSummary = { id: string; kind: string; title: string; status: string; progress: number; created: number };
 
+export type DubSpec = {
+  input: { file: string; track: number };
+  source_language: "auto" | "en" | "hi";
+  mode: "auto" | "review";
+  range?: { start_s: number; end_s: number | null } | null;
+  models: { asr: "small" | "medium" | "large-v3-turbo" | "large-v3"; translation: "indictrans2-dist" | "indictrans2-1b"; tts: "indicf5"; separation: "mdx-voc-ft" | "bs-roformer" };
+  fit: { max_speedup: number; max_slowdown: number; overflow_s: number };
+  dialogue_channels: "auto" | "centre" | "all_front";
+  output: { codec: "flac" | "pcm" | "eac3" | "ac3"; bitrate_kbps?: number | null; mux_into?: string | null; keep_original_audio: boolean; output_dir?: string | null; keep_stems: boolean };
+  keep_working_files: boolean;
+};
+export type DubLine = {
+  id: number; start: number; end: number; duration: number; source: string; speaker: string; telugu: string;
+  candidates: string[]; edited: boolean; status: string; fit: { target_s?: number; final_s?: number; speed?: number; note?: string };
+  levels: number[]; error: string;
+};
+export type DubLines = { status: string; language: string | null; speakers: Record<string, { name: string; lines: number; seconds: number }>; lines: DubLine[]; layout: string | null; dialogue_channels: string[] };
+
 export type JobSpec = {
   inputs: { file: string; track: number; role: "dialogue" | "donor" | "auto"; language?: string | null }[];
   target_language?: string | null;
@@ -88,6 +106,12 @@ export const api = {
   },
   remoteSettings: () => call<{ configured: boolean; url: string | null }>("GET", "/settings/remote"),
   saveRemote: (url: string, token: string) => call<{ configured: boolean; url?: string; server_profile?: string; server_gpu?: string | null }>("PUT", "/settings/remote", { url, token }),
+  dubCheck: () => call<{ missing: string[]; device: string; install: string }>("GET", "/dub/check"),
+  createDub: (spec: DubSpec) => call<{ job_id: string }>("POST", "/dub", spec),
+  dubLines: (id: string) => call<DubLines>("GET", `/jobs/${id}/lines`),
+  editLine: (id: string, line: number, body: { telugu?: string; speaker?: string; start?: number; end?: number }) => call<DubLine>("PATCH", `/jobs/${id}/lines/${line}`, body),
+  editSpeaker: (id: string, sid: string, name: string) => call<{ name: string }>("PATCH", `/jobs/${id}/speakers/${sid}`, { name }),
+  applyDub: (id: string) => call<{ ok: boolean }>("POST", `/jobs/${id}/apply`),
   createJob: (spec: JobSpec) => call<{ job_id: string }>("POST", "/jobs", spec),
   jobs: () => call<JobSummary[]>("GET", "/jobs"),
   job: (id: string) => call<{ id: string; kind: string; payload: any; state: JobState }>("GET", `/jobs/${id}`),
@@ -143,4 +167,20 @@ export function fileName(p: string): string {
 export function formatTime(s: number): string {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.floor(s % 60);
   return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`;
+}
+
+export function lineAudioUrl(jobId: string, line: number, which: "telugu" | "original", bust = ""): string {
+  return withToken(`/api/v1/jobs/${jobId}/lines/${line}/audio?which=${which}${bust ? `&v=${encodeURIComponent(bust)}` : ""}`);
+}
+
+export function clock(s: number): string {
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const ss = sec.toFixed(1).padStart(4, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+export function parseClock(v: string): number | null {
+  const parts = v.trim().split(":").map(Number);
+  if (!parts.length || parts.some((p) => Number.isNaN(p))) return null;
+  return parts.reduce((a, p) => a * 60 + p, 0);
 }

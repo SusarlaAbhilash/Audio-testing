@@ -80,6 +80,7 @@ Intended for personal use with files the user owns. The app never decrypts discs
 | Quality checks | Channels present, clipping, sync held, loudness, genuine-source coverage. |
 | Source tracking | Per block and per output channel: which source supplied the sound and placement. Timeline in the UI with A/B listening. |
 | Media tools: sync helpers | "Auto-sync delay" measures the delay of an audio track against a reference track (first 10 minutes); "Preview 10 s" renders a small MP4 of the video with the chosen audio and delay, played in the browser before creating the MKV. |
+| AI dubbing to Telugu | English or Hindi dialogue → Telugu, offline. Dialogue is separated from music and effects per channel; lines are transcribed, numbered with their times, grouped by speaker, translated (several candidates, the best-fitting one chosen), voiced in each actor's own voice, fitted to the original start and end, matched in tone and level, and placed back in the same channels. Review mode stops for editing; edits re-voice only changed lines. Outputs: Telugu track, M&E and Telugu-dialogue stems, Telugu SRT, MKV. |
 | Execution | One engine for laptop (CPU) and server (Docker, CPU or NVIDIA GPU). Jobs are queued, resumable and cancellable. Server mode has upload and download buttons. **Hybrid mode:** the laptop runs the job and sends only the mono dialogue stem (FLAC) to the server for AI restoration. |
 
 ---
@@ -115,6 +116,7 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 ├── requirements-dev.txt         + pytest, ruff, mypy, httpx
 ├── requirements-restore.txt     + optional AI restoration models
 ├── requirements-separate.txt    + optional neural centre clean-up (audio-separator, CPU torch)
+├── requirements-dub.txt         + optional AI dubbing (faster-whisper, IndicTrans2, f5-tts, speechbrain)
 ├── engine/fusion_engine/        the audio engine (no UI code)
 │   ├── __init__.py              __version__ = "0.1.0"
 │   ├── tools.py                 find/run FFmpeg & MKVToolNix safely
@@ -131,6 +133,13 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 │   ├── separate/core.py         optional neural vocal separation (Separator)
 │   ├── remote.py                hybrid mode client (upload, restore on server, download)
 │   ├── cleanup.py               free disk space after a job; compare clips decoded from the films
+│   ├── dub/                     AI dubbing to Telugu (§8.14)
+│   │   ├── spec.py              DubSpec (job settings)
+│   │   ├── telugu.py            numbers in Telugu words, speech clean-up, akshara count, speaking time
+│   │   ├── backends.py          Whisper, IndicTrans2, IndicF5, speaker embeddings (+ MFCC fallback)
+│   │   ├── lines.py             Line, cutting at pauses, speaker clustering, translation choice
+│   │   ├── audio.py             dialogue/M&E split per channel, fitting, tone match, placement, mix
+│   │   └── pipeline.py          DubPipeline: stages, review pause, re-voice changed lines, clean-up
 │   ├── mix.py                   final mix + loudness match
 │   ├── encode.py                FLAC / PCM / E-AC-3 / AC-3 / 7.1.4 stems
 │   ├── qc.py                    quality checks
@@ -147,6 +156,8 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 ├── web/                         React + TypeScript UI (Vite, Tailwind)
 │   ├── src/api.ts               typed API client
 │   ├── src/App.tsx              shell, sidebar, routes
+│   ├── src/pages/Dub.tsx        AI dubbing form
+│   ├── src/components/DubLines.tsx  numbered lines: listen, edit Telugu, speaker, re-voice
 │   ├── src/components/ui.tsx    Icon, Card, PageHeader, Bar, Notice, Segmented, SpeakerMap, FileBrowser, UploadButton
 │   └── src/pages/               NewJob, Jobs, JobDetail, MediaTools, System
 ├── scripts/
@@ -154,7 +165,7 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 │   ├── start.ps1 / stop.ps1     Windows: start in the background (PID in jobs/server.pid) / stop
 │   ├── start.sh / stop.sh       macOS/Linux: the same
 │   └── make_test_set.py         synthetic multi-language test film with ground truth
-├── tests/                       pytest suite (24 tests)
+├── tests/                       pytest suite (31 tests; dub_fakes.py: stand-in dubbing models)
 ├── docker/                      Dockerfile.cpu, Dockerfile.gpu, compose.yaml
 ├── models/registry.yaml         optional models, sources, licences
 ├── examples/job.json            example job
@@ -193,6 +204,9 @@ Interrupted jobs are marked `interrupted` on the next start. `tools.find_tool` a
 `%ProgramFiles%\MKVToolNix` on Windows.
 
 Optional extras (each file includes `requirements.txt`):
+- `pip install -r requirements-dub.txt` — AI dubbing to Telugu (includes requirements-separate.txt; adds
+  faster-whisper, transformers < 5, IndicTransToolkit, sentencepiece, f5-tts, speechbrain). Do not install
+  IndicF5's own GitHub package: it pins numpy ≤ 1.26.4, which conflicts with audio-separator (numpy ≥ 2).
 - `pip install -r requirements-separate.txt` — neural centre clean-up (`audio-separator[cpu]`, `audioread`,
   `librosa`). The model file (~65 MB for MDX-Net Voc FT) downloads on first use into `FUSION_MODEL_DIR`
   (default `~/.audio-fusion/models`). For an NVIDIA GPU install `audio-separator[gpu]` instead.
@@ -727,6 +741,111 @@ in-place edit in the project.
 
 ---
 
+### 8.14 `dub/` — AI dubbing to Telugu
+
+Goal: a Telugu dialogue track for an English or Hindi film that keeps the film's own music and effects,
+puts every line back at its original time and in its original channels, and uses each actor's own voice.
+Everything runs locally; models download once (Hugging Face cache under `FUSION_MODEL_DIR/hf`).
+
+**Spec (`DubSpec`).** `input {file, track}`, `source_language auto|en|hi`, `target_language te`,
+`mode review|auto` (default review), `range {start_s, end_s}` (optional: dub only this part; outside it the
+original sound is kept), `models {asr: small|medium|large-v3-turbo|large-v3 (default large-v3-turbo),
+translation: indictrans2-dist|indictrans2-1b, tts: indicf5, separation: mdx-voc-ft|bs-roformer}`,
+`fit {max_speedup 1.25 (1.0–1.6), max_slowdown 0.85 (0.6–1.0), overflow_s 0.4 (0–2)}`,
+`dialogue_channels auto|centre|all_front` (auto: C for 5.1/7.1, L+R for stereo, C for mono),
+`output {codec flac|pcm|eac3|ac3, bitrate_kbps, mux_into, keep_original_audio, output_dir, track_name,
+keep_stems}`, `keep_working_files false`. The web form uses medium + dist models for "Faster (laptop)" and
+large-v3-turbo + 1B for "Best".
+
+**Backends (`backends.py`).** Each checks its package (`DubUnavailable` naming `pip install -r
+requirements-dub.txt`). `torch_device()` = "cuda" only if a CUDA GPU has > 3.5 GB free, else "cpu".
+- `Transcriber(model)`: faster-whisper `WhisperModel(model, device, compute_type=float16 on GPU else int8,
+  download_root=MODEL_DIR/whisper)`. `detect_language(x16k)` on the first 60 s; `transcribe(x16k, lang)` with
+  `beam_size=5, word_timestamps=True, vad_filter=True (min_silence 300 ms), condition_on_previous_text=False`
+  → `Segment(start, end, text, words[Word(start, end, text)])`.
+- `Translator(source, quality)`: IndicTrans2 via transformers (`trust_remote_code`) and IndicTransToolkit
+  `IndicProcessor`. en: `ai4bharat/indictrans2-en-indic-dist-200M` (or `-1B`); hi:
+  `ai4bharat/indictrans2-indic-indic-dist-320M` (or `-1B`). Codes eng_Latn / hin_Deva → tel_Telu.
+  `candidates(texts, n=4)`: `generate(num_beams=max(n,4), num_return_sequences=n, max_length=256)`,
+  post-processed, de-duplicated, best first.
+- `VoiceModel()`: `AutoModel.from_pretrained("ai4bharat/IndicF5", trust_remote_code=True)` (24 kHz output).
+  `speak(text, ref_audio_48k, ref_text, seconds)`: writes the reference to a temp WAV, calls
+  `model(text, ref_audio_path=…, ref_text=…, fix_duration=ref_len + seconds)` when the model accepts it
+  (F5's total-length control), else without; int16 → float; resampled to 48 kHz.
+- `SpeakerModel()`: SpeechBrain `speechbrain/spkrec-ecapa-voxceleb` embeddings (unit length) when installed,
+  else `mfcc_fingerprint`: 16 kHz STFT (512/160 hop), 40-band mel, log, DCT-II coefficients 1–20 on voiced
+  frames (energy above the 40th percentile): mean and std, plus 4·ln(f0) from autocorrelation (80–400 Hz).
+
+**Telugu text (`telugu.py`).** `number_to_telugu(n)` (సున్నా…పందొమ్మిది, tens ఇరవై…తొంభై, వంద/నూట, X వందలు /
+X వందల + rest, వెయ్యి/వేలు/వేల, లక్ష/లక్షలు/లక్షల, కోటి/కోట్లు/కోట్ల; "ఒక లక్ష"/"ఒక కోటి" when followed by more).
+`clean_for_speech`: drop ZWJ/ZWNJ, symbols to words (% శాతం, & మరియు, ₹ రూపాయలు, $ డాలర్లు, + ప్లస్,
+= సమానం), digits (with , and .) to words, strip quotes/markup, one space after punctuation.
+`count_aksharas`: consonants U+0C15–0C39 not followed by virama U+0C4D, plus independent vowels
+U+0C05–0C14, plus ⌈Latin letters / 2⌉. `estimate_seconds = aksharas / 6.5 + 0.15 · inner punctuation`.
+
+**Lines (`lines.py`).** `Line {id, start, end, source, speaker, telugu, candidates, edited, status
+new|translated|voiced|failed, fit, levels[per channel], voice_key, error}`. `make_lines(segments, offset)`:
+words in order; a new line starts after a pause ≥ 0.45 s, or when the line would pass 12 s and the last word
+ends a sentence; lines shorter than 0.35 s dropped; numbered from 1. `cluster_speakers`: average-linkage
+cosine clustering (`fcluster` by distance), speakers numbered S1, S2… by first appearance.
+`assign_short_lines`: lines without a clustered embedding take the nearest centroid, else the previous line's
+speaker. `available_time(i) = duration + min(overflow_s, gap to next line − 0.1)`.
+`choose_translation`: for each candidate with Telugu script: `est = estimate_seconds(clean(c))`,
+`target = plan_length(est, …)`, score = |ln((est+0.1)/(target+0.1))| + 0.7·|ln((target+0.1)/(slot+0.1))| +
+0.12·rank + 1.0 if too_long; lowest wins.
+
+**Audio (`audio.py`).**
+- `split_dialogue(track, separator, channels, …, start_s, end_s)`: inside the range, 60 s chunks (+1 s overlap
+  cross-faded linearly with the previous chunk's estimate); for each dialogue channel `voice = separator.split`;
+  writes `dialogue.wav` (voice in those channels, 0 elsewhere) and `me.wav = original − dialogue` (so
+  dialogue + M&E = original exactly). Outside the range: dialogue 0, M&E = original.
+- `plan_length(est, slot, available, max_speedup, max_slowdown)`: `t = clip(est, 0.9·slot, max(available,
+  0.3))`, then `t = max(t, est/max_speedup)`, `t = min(t, est/max_slowdown)`; note `too_long` if t > available
+  + 0.05, `short` if t < 0.75·slot, else `ok`.
+- `trim_silence` (10 ms frames, −45 dB re peak, 30 ms pad); `stretch(x, n)`: FFmpeg
+  `rubberband=tempo=…:transients=smooth:formant=preserved`, else chained `atempo`; exact length by trim/pad.
+- `match_tone(y, ref)`: 2048-point STFT; 1/3-octave band powers from 62.5 Hz; gain = 10·log10(Pref/Py),
+  minus the median, clipped to ±6 dB, interpolated on log-frequency, applied, inverse STFT.
+- `active_rms`: RMS of 20 ms frames within 40 dB of the loudest frame. `channel_levels(dialogue)` = active RMS
+  per channel. `render_line(voice, levels) = voice/active_rms(voice) × levels` (one column per channel).
+- `mix_lines(me, placed)`: 10 s blocks of M&E plus every placed line overlapping the block; `tanh` soft
+  limit only if a block peaks above 0.999.
+
+**Pipeline (`DubPipeline`).** State in `state.json` like a fusion job (plus `kind: "dub"`), lines in
+`lines.json`. Stages and weights: inspect 1 (checks packages), decode 4 (`src.wav`), separate 25, transcribe
+12 (mono mix of the dialogue channels over the range → 16 kHz → Whisper; auto language must be en or hi;
+`make_lines` with the range start as offset), speakers 3 (levels per line; embeddings of lines ≥ 0.8 s; the
+MFCC fingerprints are z-scored over the film and re-normalised; clustering uses lines ≥ 1.5 s with threshold
+0.55 for ECAPA, 0.9 for MFCC; speakers `{S1: {name: "Speaker 1", lines, seconds}}`), translate 8 (batches
+of 16, skip edited or already translated lines), review 0 (mode review and not `data.review_done` → the run
+stops with status `review` and the stage waiting), voice 35, mix 6, encode 4, mux 2.
+- **voice:** per line `text = clean_for_speech(telugu)`, `target, note = plan_length(...)`,
+  `voice_key = sha1(text|speaker|start|end|target)[:16]`; skipped when the key matches and
+  `voices/NNNNN.wav` exists. Reference: lines ≥ 2.5 s use their own original voice (trimmed, ≤ 10 s) and
+  source text, keeping that moment's emotion; shorter lines use the speaker reference (their longest lines,
+  trimmed, joined with 0.25 s gaps up to 8 s, ≤ 12 s). After synthesis: trim silence; if the length is off by
+  > 3 %, stretch within the speed limits; tone match to the original line; 10 ms fades; save; `fit =
+  {target_s, generated_s, final_s, speed, note}`. One failing line is marked failed (silence) and the job
+  goes on; a warning counts them.
+- **mix:** every voiced line rendered with its levels (no measurable original voice → 0.1 in the dialogue
+  channels) at `round(start·48000)` over `me.wav` → `final.wav`; with `keep_stems`, `telugu_dialogue.wav`.
+- **encode:** `<input stem> - TELUGU AI DUB[ (part)].<ext>` (next to the input or in output_dir); stems
+  `ME bed` and `Telugu dialogue`; `… - Telugu.srt` from the Telugu lines.
+- **mux:** video of `mux_into` + the Telugu track (`tel`, default, name "TELUGU <layout> AI DUB") + original
+  audio if kept + the SRT (`tel`, "Telugu (AI dub script)") + the film's subtitles →
+  `<name> - TELUGU AI DUB[ (part)].mkv`.
+- **apply edits:** `mark_for_rebuild()` sets voice, mix, encode, mux to waiting, review done,
+  `data.review_done = true`, clears outputs, status queued; the worker runs it again (only changed lines are
+  voiced).
+- **clean-up** (finished jobs unless `keep_working_files`): writes `dialogue_mono.flac` (mono mix of the
+  separated voice, 24-bit) and `me.flac`, then deletes `src`, `dialogue`, `me`, `final`, `telugu_dialogue`
+  WAVs and their sidecars. Later edits read the voice from `dialogue_mono.flac` and decode `me.flac` back.
+
+Measured with stand-in models on the synthetic 5.1 film (tests): lines and times exact, two voices told apart
+(MFCC fallback), LFE and surrounds bit-identical (< 1e-5), Telugu at the original level in each channel
+(± 10 %), a line panned L 0.5 / C 0.7 placed in the same ratio, the original voice gone after a shorter
+Telugu line, outside a range identical to the original.
+
 ## 9. The pipeline (job runner)
 
 `Pipeline(spec, job_dir, on_event=None, cancel: threading.Event = None)`; `run() -> state`.
@@ -877,6 +996,13 @@ Every path received from a client is resolved and must sit inside an allowed roo
 | GET `/system` | – | `hw.report()` + `tools`, `server`, `media_roots`, `version` |
 | GET `/fs/list` | `?path=` (none = list roots) | `{path, parent, entries: [{name, path, dir, size?}]}`; folders first; hidden entries skipped; files limited to media extensions (.mkv .mka .mp4 .m4a .m2ts .ts .mov .ac3 .eac3 .thd .dts .flac .wav .w64 .aac .opus .mp3 .srt .ass .sup) |
 | POST `/uploads` | multipart `file` | `{path, size}`; server mode only; streamed in 8 MB chunks; 413 above the limit; an existing name gets a `-<8 hex>` suffix (never overwritten) |
+| GET `/dub/check` | – | `{missing: [packages], device: cpu|cuda, install}` |
+| POST `/dub` | DubSpec | `{job_id}` (kind `dub`); paths checked against the allowed folders |
+| GET `/jobs/{id}/lines` | – | `{status, language, speakers, lines[], layout, dialogue_channels}` |
+| PATCH `/jobs/{id}/lines/{n}` | `{telugu?, speaker?, start?, end?}` | the line; 409 while running; a changed Telugu text sets `edited` |
+| PATCH `/jobs/{id}/speakers/{sid}` | `{name}` | the speaker |
+| POST `/jobs/{id}/apply` | – | creates the voices after review, or re-voices changed lines of a finished dub (409 before translation or while running) |
+| GET `/jobs/{id}/lines/{n}/audio?which=original|telugu` | – | 16-bit WAV, peak 0.9: the separated original voice (± 0.15 s; from `dialogue.wav`, else `dialogue_mono.flac`, else the film) or the Telugu voice (404 until voiced) |
 | POST `/jobs/{id}/cleanup` | – | `{freed_bytes}`; 409 while running; deletes working audio, keeps report, edit maps and outputs |
 | POST `/remote/restore` | `{path, model, strength, above_cutoff_only}` | `{job_id}` (kind `restore`): hybrid server side; checks the model is installed first (422 `restore_unavailable`); the job restores the mono stem, outputs `{kind: "restored"}` FLAC and deletes the upload |
 | GET `/settings/remote` | – | `{configured, url}` (the token is never returned) |
@@ -983,7 +1109,21 @@ with sizes, up button, remembers the last folder; folder-pick mode with "Use thi
    file, else the first other audio track; fills the delay and shows the note). **Check sync before creating**
    panel: audio select, start seconds, **Preview 10 s** → `<video>` player with the MP4 blob. In server mode
    an "Upload from this device" button sits beside "Files on the server". Delay & drift tab: two time/offset pairs → `/media/drift` result.
-5. **System** (`/system`): hardware, profile, tools (missing ones in red), server token field (stored in
+5. **AI dubbing (Telugu)** (`/dub`): notice with the install command when `/dub/check` reports missing
+   packages. Cards: 1 Film (pick or upload; audio tracks as radio rows, English/Hindi preselected); 2 Languages
+   (Detect / English / Hindi → Telugu); 3 How it runs (Let me review the lines / Fully automatic); 4 Part of the
+   film (Only a part, default 10:00–12:00 / Whole film; min:sec fields); 5 Speed and fit (Faster (laptop) /
+   Best (GPU / server); slider "Fastest a Telugu line may be spoken" 1.00–1.40, default 1.25; CPU time
+   estimate 6–12 min per film minute); 6 Output (format, bitrate for (E-)AC-3, MKV copy with Telugu track and
+   subtitles, keep original audio as a second track). Start → job page.
+   **Job page for dubs:** chips (language → Telugu, part or whole, review/automatic, status); the same stage
+   list; the **Lines** card (`DubLines`): speaker chips with editable names; filters All / Needs attention
+   (failed or too long) / Edited; search; one row per line: #, times, duration, speaker select, edited chip,
+   fit note (Fits / Shorter than the original / Too long: shorten the Telugu) with speed, Original and Telugu
+   play buttons, the source text, the Telugu in an editable `lang="te"` text area (saved on blur), "Other
+   translations" to pick from. Button **Create Telugu voices** (status review) or **Re-voice changed lines**
+   (after edits). Telugu uses "Noto Sans Telugu", "Nirmala UI", "Gautami", "Vani".
+6. **System** (`/system`): hardware, profile, tools (missing ones in red), server token field (stored in
    `localStorage` with try/catch; sent as Bearer header or `?token=`), allowed folders. Outside server mode a
    *Hybrid mode server* card: address, token, "Test and save" (shows the server's profile and GPU) or Remove.
 
@@ -1004,7 +1144,7 @@ with sizes, up button, remembers the last folder; folder-pick mode with "Use thi
   (`rubberband=tempo=25/23.976`, Tamil timing). Each MKV carries a black MPEG-4 video track at 23.976 fps. Also writes
   `truth_me_71.wav`, `truth_dialogue_hin.wav`, `truth.json`.
 
-Test suite (`pytest -q`, 24 tests, builds a 30 s film once per run):
+Test suite (`pytest -q`, 31 tests, builds a 30 s film once per run):
 - **units:** restoration off by default; single dialogue role; 5.1 back-surround normalisation; 7.1→5.1 fold
   gains; drift maths; `xcorr_peak` and `gcc_phat` find a known lag; shared estimate removes one-off dialogue; separation off by default; separation trigger
   (`_disagreement`); remote config (file, env, bad URL, unreachable server).
@@ -1016,6 +1156,14 @@ Test suite (`pytest -q`, 24 tests, builds a 30 s film once per run):
   restoration (restore skipped, QC pass/warn, 8-channel output, MKV with the new default track); restoration
   preview produces both A/B files; a missing AI backend skips restoration with a warning; resume reruns only
   the unfinished stage.
+- **dub (`tests/test_dub.py`, stand-in models from `tests/dub_fakes.py`: band-split separator,
+  transcript from the known lines, three Telugu candidates of different lengths, a voice that sings the
+  reference's pitch for exactly the requested time; real MFCC speaker fallback):** Telugu numbers and
+  aksharas; `plan_length` limits; full dub (times, speakers, untouched LFE/surrounds, voice pitch per actor,
+  level per channel incl. a panned line, original voice gone, SRT); review pause → edit → apply → only the
+  edited line re-voiced on a second edit; range (only lines inside, outside identical); API flow (review,
+  edit line and speaker, line audio, apply, automatic clean-up keeping `me.flac` and voices, edit and apply
+  again after clean-up).
 - **API:** health/system/fs-list and path guard (403 outside roots); inspect + fusion job + report + clips;
   extract task; auto-sync (Tamil ≈ +250 ms) and preview MP4; server mode: token required, two uploads with the
   same name kept apart, `/remote/restore` with the built-in model and download of the FLAC.
@@ -1053,6 +1201,12 @@ Test suite (`pytest -q`, 24 tests, builds a 30 s film once per run):
   encoder stops at 5.1. AUDIO FUSION exports 7.1.4 stems for licensed tools. Dolby marks are trademarks of
   Dolby Laboratories; the project is not affiliated with Dolby and uses no Dolby logos.
 - A licensed-encoder plug-in slot is planned.
+- **AI dubbing:** the real models (Whisper, IndicTrans2, IndicF5) were not run in the development
+  workspace (Hugging Face was not reachable there); the pipeline is tested with stand-ins. Check on real
+  clips: IndicF5 cloning from an English reference (its training covers Indian languages only), translation
+  naturalness (sentence-level MT, no film context), Telugu speaking rate (6.5 aksharas/s assumed), and
+  separation quality on music-heavy scenes. Video lip movement is not changed (timing only). Overlapping
+  speakers in one line get one voice. CPU only below 4 GB of GPU memory.
 - AI restoration models are slow on a laptop CPU: preview there, full films on an NVIDIA GPU or server.
 
 ---

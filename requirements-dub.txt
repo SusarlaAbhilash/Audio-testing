@@ -1,0 +1,19 @@
+# OPTIONAL: AI dubbing into Telugu (the "AI dubbing (Telugu)" page). Everything runs on this computer;
+# the models download once on first use (about 3 GB in total, into ~/.audio-fusion/models, or set
+# FUSION_MODEL_DIR) and work offline after that:
+#   Whisper large-v3-turbo / medium (speech recognition, via faster-whisper)
+#   IndicTrans2 by AI4Bharat (English -> Telugu, Hindi -> Telugu)
+#   IndicF5 by AI4Bharat (Telugu speech in each actor's voice)
+#   MDX-Net vocal separation (dialogue vs music and effects), SpeechBrain ECAPA (who is speaking)
+#
+# Uses PyTorch. On an NVIDIA GPU with 4 GB or more, install the CUDA build of PyTorch FIRST, e.g.
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+# Smaller GPUs (2 GB) are not used: the models run on the CPU, which is slow for whole films
+# (use "Only a part" to try, or run whole films on a server).
+-r requirements-separate.txt
+faster-whisper>=1.1
+transformers>=4.44,<5  # the IndicTrans2 and IndicF5 model code targets transformers 4.x
+IndicTransToolkit>=1.0
+sentencepiece>=0.2
+f5-tts>=1.1
+speechbrain>=1.0

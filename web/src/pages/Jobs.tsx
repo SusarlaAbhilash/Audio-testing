@@ -10,9 +10,10 @@ export const STATUS: Record<string, { label: string; cls: string }> = {
   failed: { label: "Failed", cls: "text-danger border-[#5B2A2A]" },
   cancelled: { label: "Cancelled", cls: "text-muted" },
   interrupted: { label: "Interrupted", cls: "text-amber border-amber-deep" },
+  review: { label: "Waiting for your review", cls: "text-amber border-amber-deep" },
 };
 
-const KIND: Record<string, string> = { fusion: "Fusion", extract: "Extract", mux: "Combine" };
+const KIND: Record<string, string> = { fusion: "Fusion", extract: "Extract", mux: "Combine", dub: "Telugu dub" };
 
 export default function Jobs() {
   const [jobs, setJobs] = useState<JobSummary[] | null>(null);

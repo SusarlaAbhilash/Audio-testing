@@ -18,7 +18,7 @@ export default {
         danger: "#F3A3A3",
       },
       fontFamily: {
-        sans: ["Inter", "system-ui", "sans-serif"],
+        sans: ["Inter", "system-ui", "Noto Sans Telugu", "Nirmala UI", "Gautami", "Vani", "sans-serif"],
         display: ["'Space Grotesk'", "Inter", "sans-serif"],
       },
     },

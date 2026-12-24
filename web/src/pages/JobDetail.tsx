@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, clipUrl, downloadUrl, eventsUrl, fileName, formatTime, JobState, withToken } from "../api";
 import { Bar, Card, Icon, Notice, PageHeader } from "../components/ui";
 import { STATUS } from "./Jobs";
+import DubLines from "../components/DubLines";
 
 const PALETTE = ["#34D3BE", "#5B8DEF", "#C084FC", "#F59E0B", "#F472B6"];
 const FALLBACK = "#5A6576";
@@ -67,6 +68,7 @@ export default function JobDetail() {
 
   const title = kind === "fusion"
     ? `${fileName(payload?.inputs?.find((i: any) => i.role === "dialogue")?.file ?? id)} · ${payload?.output?.layout ?? ""} ${payload?.output?.codec?.toUpperCase() ?? ""}`
+    : kind === "dub" ? `Telugu dub · ${fileName(payload?.input?.file ?? id)}`
     : kind === "extract" ? `Extract from ${fileName(payload?.path ?? "")}` : `Combine into ${fileName(payload?.output ?? "")}`;
 
   return (
@@ -80,12 +82,19 @@ export default function JobDetail() {
             <span className={`chip ${payload.dialogue_restoration.enabled ? "border-amber-deep text-amber" : ""}`}>AI restoration {payload.dialogue_restoration.enabled ? (payload.dialogue_restoration.preview_seconds ? "preview" : "on") : "off"}</span>
             <span className={`chip ${STATUS[status]?.cls ?? ""}`}>{STATUS[status]?.label ?? status}</span>
           </span>
+        ) : kind === "dub" && payload ? (
+          <span className="flex flex-wrap gap-2 pt-1">
+            <span className="chip border-accent text-accent">{({ en: "English", hi: "Hindi", auto: "Detected language" } as Record<string, string>)[payload.source_language] ?? payload.source_language} → Telugu</span>
+            <span className="chip">{payload.range ? `Part ${Math.floor(payload.range.start_s / 60)}:${String(Math.round(payload.range.start_s % 60)).padStart(2, "0")}–${payload.range.end_s != null ? `${Math.floor(payload.range.end_s / 60)}:${String(Math.round(payload.range.end_s % 60)).padStart(2, "0")}` : "end"}` : "Whole film"}</span>
+            <span className="chip">{payload.mode === "review" ? "Review lines" : "Automatic"}</span>
+            <span className={`chip ${STATUS[status]?.cls ?? ""}`}>{STATUS[status]?.label ?? status}</span>
+          </span>
         ) : <span className={`chip ${STATUS[status]?.cls ?? ""}`}>{STATUS[status]?.label ?? status}</span>}
         right={
           <div className="flex gap-2.5">
             {running && <button className="btn-danger" onClick={() => api.cancel(id)}>Cancel</button>}
-            {kind === "fusion" && ["failed", "cancelled", "interrupted"].includes(status) && <button className="btn-primary" onClick={() => api.resume(id).then(refresh)}>Resume</button>}
-            {kind === "fusion" && status === "done" && !(state?.data as any)?.cleaned && (
+            {(kind === "fusion" || kind === "dub") && ["failed", "cancelled", "interrupted"].includes(status) && <button className="btn-primary" onClick={() => api.resume(id).then(refresh)}>Resume</button>}
+            {(kind === "fusion" || kind === "dub") && status === "done" && !(state?.data as any)?.cleaned && (
               <button className="btn-ghost" onClick={() => api.cleanup(id).then((r) => { setFreed(r.freed_bytes); refresh(); }).catch((e) => setErr(e.message))}>Free disk space</button>
             )}
             {!running && <button className="btn-ghost" onClick={() => { if (window.confirm("Remove this job from the list? Your finished files are kept.")) api.remove(id).then(() => nav("/jobs")); }}>Remove job</button>}
@@ -96,7 +105,7 @@ export default function JobDetail() {
         const cleaned = (state?.data as any)?.cleaned as { bytes?: number } | undefined;
         if (freed === null && !cleaned) return null;
         const bytes = freed ?? cleaned?.bytes ?? 0;
-        return <Notice tone="ok">Working files removed{bytes ? ` (${(bytes / 1e9).toFixed(1)} GB freed)` : ""}. Compare clips are now read from your original films and the finished file, so keep those where they are.</Notice>;
+        return <Notice tone="ok">Working files removed{bytes ? ` (${(bytes / 1e9).toFixed(1)} GB freed)` : ""}. {kind === "dub" ? "The lines, voices and soundtrack needed to edit lines later are kept." : "Compare clips are now read from your original films and the finished file, so keep those where they are."}</Notice>;
       })()}
       {state?.error && <Notice tone="error"><Icon name="alert" /><span><b>{state.error.message}</b>{state.error.stderr ? <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap text-xs opacity-80">{state.error.stderr}</pre> : null}</span></Notice>}
       {(state?.warnings ?? []).map((w) => <Notice key={w} tone="warn"><Icon name="alert" />{w}</Notice>)}
@@ -104,7 +113,7 @@ export default function JobDetail() {
       <div className="flex flex-wrap items-start gap-6">
         <Card className="max-w-[440px] flex-[1_1_320px]" title="Progress" actions={<span className="font-display text-[22px] font-bold text-accent">{Math.round(state?.progress ?? 0)}%</span>}>
           <Bar value={state?.progress ?? 0} />
-          {kind === "fusion" && (
+          {(kind === "fusion" || kind === "dub") && (
             <ol className="flex flex-col">
               {Object.entries(state?.stages ?? {}).map(([k, s]) => (
                 <li key={k} className="flex items-center gap-3 border-b border-[#18212D] px-1 py-2.5 last:border-0">
@@ -120,6 +129,9 @@ export default function JobDetail() {
         </Card>
 
         <div className="flex min-w-0 flex-[999_1_560px] flex-col gap-4">
+          {kind === "dub" && ["review", "done", "failed", "cancelled", "interrupted", "running", "queued"].includes(status) && (state?.stages as any)?.translate?.status === "done" && (
+            <DubLines jobId={id} status={status} onApplied={refresh} />
+          )}
           {kind === "fusion" && (
             <Card title="Source tracking · where every channel comes from"
               actions={<div className="flex flex-wrap gap-3.5 text-[12.5px] text-soft">
@@ -202,7 +214,7 @@ export default function JobDetail() {
               <ul className="flex flex-col gap-2 text-[13px]">
                 {state!.outputs.map((o, i) => (
                   <li key={o.file} className="flex flex-wrap items-center gap-3 rounded-lg bg-panel2 px-3 py-2.5">
-                    <span className="chip">{o.kind.replace("_", " ")}</span>
+                    <span className="chip">{o.kind.replace(/_/g, " ")}</span>
                     <span className="min-w-0 flex-1 break-all">{o.file}</span>
                     {o.kind.startsWith("preview") && <audio controls preload="none" src={withToken(`/api/v1/jobs/${id}/file?index=${i}`)} className="h-9" />}
                     <a className="btn-ghost !min-h-[36px]" href={downloadUrl(id!, i)} download={fileName(o.file)}><Icon name="down" size={16} />Download</a>

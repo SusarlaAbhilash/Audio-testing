@@ -6,11 +6,13 @@ import NewJob from "./pages/NewJob";
 import Jobs from "./pages/Jobs";
 import JobDetail from "./pages/JobDetail";
 import MediaTools from "./pages/MediaTools";
+import Dub from "./pages/Dub";
 import System from "./pages/System";
 
 const NAV = [
   { to: "/", label: "New fusion job", icon: "plus" },
   { to: "/jobs", label: "Jobs and queue", icon: "list" },
+  { to: "/dub", label: "AI dubbing (Telugu)", icon: "mic" },
   { to: "/media", label: "Media tools", icon: "film" },
   { to: "/system", label: "System", icon: "cpu" },
 ] as const;
@@ -46,6 +48,7 @@ export default function App() {
           <Route path="/jobs" element={<Jobs />} />
           <Route path="/jobs/:id" element={<JobDetail />} />
           <Route path="/media" element={<MediaTools system={sys} />} />
+          <Route path="/dub" element={<Dub system={sys} />} />
           <Route path="/system" element={<System />} />
         </Routes>
       </main>

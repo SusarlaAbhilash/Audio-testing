@@ -18,3 +18,6 @@
   .label { @apply flex flex-col gap-2 text-[13px] text-muted; }
   .h2 { @apply text-base font-semibold text-ink; }
 }
+
+/* Telugu text (dubbing lines): fonts that shape Telugu conjuncts correctly, at a size that reads well */
+[lang="te"] { font-family: "Noto Sans Telugu", "Nirmala UI", "Gautami", "Vani", sans-serif; line-height: 1.7; }

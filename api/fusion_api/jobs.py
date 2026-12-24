@@ -4,6 +4,7 @@ Kinds of work:
   fusion   a full AUDIO FUSION job (engine pipeline, resumable)
   extract  media tools: extract tracks
   mux      media tools: combine tracks into a new MKV
+  dub      AI dubbing into Telugu (engine dub pipeline, resumable, pauses for review)
 One job runs at a time so a laptop stays usable; the rest wait in the queue.
 """
 
@@ -37,7 +38,7 @@ class Job:
 
     # ---- state (fusion jobs keep theirs in state.json, written by the pipeline)
     def state(self) -> dict:
-        if self.kind == "fusion":
+        if self.kind in ("fusion", "dub"):
             p = self.dir / "state.json"
             if p.exists():
                 try:
@@ -57,6 +58,8 @@ class Job:
         if self.kind == "fusion" and spec.get("inputs"):
             first = next((i for i in spec["inputs"] if i.get("role") == "dialogue"), spec["inputs"][0])
             title = Path(first["file"]).stem
+        elif self.kind == "dub":
+            title = "Telugu dub · " + Path(self.payload.get("input", {}).get("file", "")).stem
         elif self.kind == "extract":
             title = Path(self.payload.get("path", "")).name
         elif self.kind == "mux":
@@ -84,7 +87,7 @@ class JobManager:
         for meta in sorted(self.dir.glob("*/job.json")):
             d = json.loads(meta.read_text(encoding="utf-8"))
             job = Job(d["id"], d["kind"], d["payload"], meta.parent)
-            if job.kind == "fusion":
+            if job.kind in ("fusion", "dub"):
                 st = job.state()
                 if st.get("status") in ("running", "queued"):
                     # The app stopped while this job ran: it can be resumed from its last finished stage.
@@ -126,6 +129,8 @@ class JobManager:
             try:
                 if job.kind == "fusion":
                     self._run_fusion(job)
+                elif job.kind == "dub":
+                    self._run_dub(job)
                 else:
                     self._run_tool(job)
             except Exception:  # never let one job stop the worker
@@ -134,6 +139,12 @@ class JobManager:
     def _run_fusion(self, job: Job) -> None:
         spec = JobSpec.model_validate(job.payload)
         Pipeline(spec, job.dir, on_event=job.publish, cancel=job.cancel).run()
+
+    def _run_dub(self, job: Job) -> None:
+        from fusion_engine.dub.pipeline import DubPipeline
+        from fusion_engine.dub.spec import DubSpec
+
+        DubPipeline(DubSpec.model_validate(job.payload), job.dir, on_event=job.publish, cancel=job.cancel).run()
 
     def _save_simple(self, job: Job) -> None:
         meta = json.loads((job.dir / "job.json").read_text(encoding="utf-8"))
