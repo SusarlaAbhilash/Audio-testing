@@ -161,6 +161,12 @@ def main() -> None:
     encode(out / "_hinp.wav", out / "movie_hindi_panned.mkv",
            ["-c:a", "eac3", "-b:a", "192k", "-metadata:s:a:0", "language=hin"], "5.1(side)")
 
+    # Tamil as DTS 5.1 (core, 1509 kbps): a DTS source, same timing as the Tamil track. FFmpeg's DTS encoder
+    # is experimental (-strict -2); it is only used here to make a test input.
+    sf.write(out / "_tamdts.wav", to_51(tam).astype(np.float32), SR, subtype="FLOAT")
+    encode(out / "_tamdts.wav", out / "movie_tamil_dts.mkv",
+           ["-c:a", "dca", "-strict", "-2", "-b:a", "1509k", "-metadata:s:a:0", "language=tam"], "5.1(side)")
+
     # English: 5.1, PAL speed-up (plays 4.1% faster, pitch up), AC-3 448 kbps.
     eng = to_51(bed)
     eng[:, 2] += dia["eng"]

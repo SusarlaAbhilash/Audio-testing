@@ -116,6 +116,18 @@ more lossy compression. The New job page shows the expected size before you star
 The MKV contains the video, the new audio track and the subtitles. Tick "Keep the film's original audio tracks
 too" if you also want the original audio in it.
 
+## DTS
+
+Every DTS kind works as a source: DTS 5.1, DTS-ES 6.1 (turned into 7.1), DTS 96/24, DTS-HD HRA, DTS-HD Master
+Audio (lossless) and DTS Express. DTS:X and DTS:X IMAX tracks are recognised and marked; the app uses their
+channel bed (for example 7.1), because the height/object part needs a licensed DTS decoder. Media tools show
+the exact kind of every track.
+
+Results are written as FLAC or PCM (lossless, all channels), or as 7.1.4 stems for a licensed DTS:X or Atmos
+encoder. There is no DTS output: FFmpeg's free DTS encoder damages the bass (LFE) channel, and DTS-HD MA and
+DTS:X can only be made with licensed DTS software. "DTS" and "DTS:X" are trademarks of DTS, Inc.; the app
+uses no DTS logos.
+
 ## AI dubbing to Telugu
 
 Open **AI dubbing (Telugu)**, pick an English or Hindi film, and choose:

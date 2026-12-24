@@ -29,15 +29,27 @@ class SourceScore:
         return asdict(self)
 
 
+DTS_LOSSY = {"DTS", "DTS-ES", "DTS 96/24", "DTS-HD HRA"}
+
+
 def _codec_points(codec: str, bitrate_kbps: float | None, channels: int) -> tuple[float, str]:
     if codec in LOSSLESS:
         return 60.0, "lossless"
+    if codec == "DTS-HD HRA" and not bitrate_kbps:
+        return 52.0, "lossy high resolution"
     if not bitrate_kbps:
         return 30.0, "lossy, unknown bitrate"
     per_ch = bitrate_kbps / max(1, channels - (1 if channels >= 6 else 0))
+    if codec in DTS_LOSSY:
+        # DTS Coherent Acoustics needs more bits than AC-3 for the same quality: about 192 kbps per full
+        # channel is very good (1509 kbps 5.1 -> full points, 768 kbps 5.1 -> 0.8).
+        pts = float(np.clip(per_ch / 192.0, 0.1, 1.0) * 50.0)
+        if codec == "DTS-HD HRA":
+            pts = min(55.0, pts * 1.1)
+        return pts, f"lossy, {bitrate_kbps:.0f} kbps"
     # About 128 kbps per full channel is very good for AC-3 family codecs.
     pts = float(np.clip(per_ch / 128.0, 0.1, 1.0) * 50.0)
-    if codec in ("E-AC-3", "AAC", "Opus"):
+    if codec in ("E-AC-3", "AAC", "Opus", "DTS Express"):
         pts = min(52.0, pts * 1.1)  # more efficient codecs
     return pts, f"lossy, {bitrate_kbps:.0f} kbps"
 

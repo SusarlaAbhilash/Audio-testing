@@ -5,6 +5,7 @@ export type TrackInfo = {
   language?: string | null; name?: string | null; channels?: number | null; channel_layout?: string | null;
   sample_rate?: number | null; bitrate_kbps?: number | null; width?: number | null; height?: number | null;
   fps?: string | null; default: boolean; forced: boolean; delay_ms: number; atmos: boolean;
+  dts_x?: boolean; spatial?: string | null; profile?: string | null;
 };
 export type MediaInfo = { file: string; container: string; duration_s: number | null; tracks: TrackInfo[] };
 export type FsEntry = { name: string; path: string; dir: boolean; size?: number };
@@ -184,3 +185,13 @@ export function parseClock(v: string): number | null {
   if (!parts.length || parts.some((p) => Number.isNaN(p))) return null;
   return parts.reduce((a, p) => a * 60 + p, 0);
 }
+
+/** "Lossless" / "Lossy" for the codecs the app reads (DTS family included). */
+export function codecClass(codec: string): "lossless" | "lossy" | "" {
+  if (["TrueHD", "FLAC", "PCM", "DTS-HD MA", "ALAC", "MLP"].includes(codec)) return "lossless";
+  if (["AC-3", "E-AC-3", "DTS", "DTS-ES", "DTS 96/24", "DTS-HD HRA", "DTS Express", "AAC", "Opus", "MP3"].includes(codec)) return "lossy";
+  return "";
+}
+
+export const SPATIAL_NOTE =
+  "Object/height data (Atmos, DTS:X) is not decoded without a licensed decoder: the app uses the track's channel bed (e.g. 7.1).";

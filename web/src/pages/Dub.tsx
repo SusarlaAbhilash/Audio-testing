@@ -95,7 +95,7 @@ export default function Dub({ system }: { system: Record<string, any> | null }) 
               {audio.map((t) => (
                 <label key={t.id} className={`flex min-h-[44px] cursor-pointer items-center gap-3 rounded-lg border px-3 ${t.id === track ? "border-accent bg-hover" : "border-line"}`}>
                   <input type="radio" name="dubtrack" className="accent-accent" checked={t.id === track} onChange={() => setTrack(t.id)} />
-                  <span className="text-sm">Track {t.id} · {LANG[t.language ?? ""] ?? t.language ?? "unknown language"} · {t.codec.toUpperCase()} {t.channels} ch{t.bitrate_kbps ? ` · ${t.bitrate_kbps} kbps` : ""}{t.name ? ` · ${t.name}` : ""}</span>
+                  <span className="text-sm">Track {t.id} · {LANG[t.language ?? ""] ?? t.language ?? "unknown language"} · {t.codec}{t.spatial ? ` + ${t.spatial}` : ""} {t.channels} ch{t.bitrate_kbps ? ` · ${t.bitrate_kbps} kbps` : ""}{t.name ? ` · ${t.name}` : ""}</span>
                 </label>
               ))}
             </div>

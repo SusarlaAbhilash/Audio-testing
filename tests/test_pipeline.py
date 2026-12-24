@@ -147,3 +147,19 @@ def test_dialogue_outside_centre_stays_in_its_channel(test_set, tmp_path, film, 
     # matches tolerated, as codec versions differ slightly)
     assert level(1, 3.5) < 0.05
     assert max(level(0, 14, ch) for ch in (1, 4, 5)) < 0.05
+
+
+def test_dts_source(test_set, tmp_path):
+    """A DTS 5.1 track is recognised, scored and used as the music-and-effects source."""
+    from fusion_engine.mkvtools import inspect
+
+    t = inspect(str(test_set / "movie_tamil_dts.mkv")).audio()[0]
+    assert t.codec == "DTS" and t.channels == 6
+    spec = JobSpec.model_validate({
+        "inputs": [{"file": str(test_set / "movie_hindi.mkv"), "track": 1, "role": "dialogue"},
+                   {"file": str(test_set / "movie_tamil_dts.mkv"), "track": 1}],
+        "output": {"layout": "5.1", "codec": "flac", "output_dir": str(tmp_path / "out")}})
+    st = Pipeline(spec, tmp_path / "job").run()
+    assert st["status"] == "done", st["error"]
+    scores = st["data"]["scores"]
+    assert scores["src1"]["score"] > scores["src0"]["score"]  # DTS 1509 kbps beats E-AC-3 192 kbps

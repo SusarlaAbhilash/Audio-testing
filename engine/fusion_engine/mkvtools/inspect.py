@@ -36,6 +36,9 @@ class TrackInfo(BaseModel):
     forced: bool = False
     delay_ms: float = 0.0
     atmos: bool = False  # E-AC-3 JOC or TrueHD with Atmos metadata (detected when ffprobe reports it)
+    dts_x: bool = False  # DTS-HD MA with DTS:X (or DTS:X IMAX) object data
+    spatial: str | None = None  # "Atmos", "DTS:X" or "DTS:X IMAX" when the track carries object/height data
+    profile: str | None = None  # the decoder's profile name, e.g. "DTS-HD MA + DTS:X"
 
 
 class MediaInfo(BaseModel):
@@ -63,22 +66,46 @@ READABLE = {
 
 
 def _ffprobe(path: str) -> dict:
-    res = run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", path])
+    # A larger probe: DTS-HD MA / DTS:X extensions are only recognised after the first ~12 MB of the stream;
+    # with FFmpeg's default probe size such tracks show as plain "DTS".
+    res = run("ffprobe", ["-v", "error", "-probesize", "50M", "-analyzeduration", "20M", "-print_format", "json",
+                          "-show_format", "-show_streams", path])
     return json.loads(res.stdout or "{}")
+
+
+# FFmpeg's DTS profile names -> readable codec. Order matters (longest first).
+DTS_PROFILES = [
+    ("dts-hd ma + dts:x imax", "DTS-HD MA"), ("dts-hd ma + dts:x", "DTS-HD MA"), ("dts-hd ma", "DTS-HD MA"),
+    ("dts-hd hra", "DTS-HD HRA"), ("dts express", "DTS Express"), ("dts 96/24", "DTS 96/24"),
+    ("dts-es", "DTS-ES"),
+]
 
 
 def _readable_codec(stream: dict) -> str:
     name = stream.get("codec_name", "unknown")
     readable = READABLE.get(name, name.upper())
     profile = (stream.get("profile") or "").lower()
-    if name == "dts" and "ma" in profile:
-        readable = "DTS-HD MA"
+    if name == "dts":
+        for key, label in DTS_PROFILES:
+            if key in profile:
+                return label
     return readable
 
 
-def _is_atmos(stream: dict) -> bool:
+def _spatial(stream: dict) -> str | None:
+    """Object / height audio carried by the track, as the decoder reports it."""
     profile = (stream.get("profile") or "").lower()
-    return "atmos" in profile or "joc" in profile
+    if "dts:x imax" in profile:
+        return "DTS:X IMAX"
+    if "dts:x" in profile:
+        return "DTS:X"
+    if "atmos" in profile or "joc" in profile:
+        return "Atmos"
+    return None
+
+
+def _is_atmos(stream: dict) -> bool:
+    return _spatial(stream) == "Atmos"
 
 
 def _kind(codec_type: str | None) -> str:
@@ -114,6 +141,9 @@ def _from_ffprobe(path: str, data: dict) -> list[TrackInfo]:
                 forced=bool((s.get("disposition") or {}).get("forced")),
                 delay_ms=round((start - fmt_start) * 1000, 3),
                 atmos=_is_atmos(s),
+                dts_x=(_spatial(s) or "").startswith("DTS:X"),
+                spatial=_spatial(s),
+                profile=s.get("profile"),
             )
         )
     return tracks

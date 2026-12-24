@@ -69,6 +69,7 @@ Intended for personal use with files the user owns. The app never decrypts discs
 | --- | --- |
 | Sync | Detects speed differences (PAL 25 vs 23.976 fps, 24 vs 23.976, 25 vs 24), start delays, and cut or inserted scenes; aligns to a fraction of a sample. Tells classic PAL (pitch raised) from pitch-corrected PAL (pitch kept) and undoes each the right way: resampling or time-stretching. |
 | Source scoring | Scores each track 0–100 from codec, bitrate and measured high-frequency content. |
+| DTS | Reads every DTS kind as a source: DTS (core), DTS-ES (6.1, decoded to 7.1), DTS 96/24, DTS-HD HRA, DTS-HD Master Audio (lossless), DTS Express, and DTS:X / DTS:X IMAX (detected and shown; their channel bed is used — object/height data needs a licensed decoder). DTS output is not offered: FFmpeg's free DTS encoder damages the LFE channel (see §8.11); results are FLAC/PCM, or 7.1.4 stems for a licensed DTS:X (or Atmos) encoder. |
 | Best-source rebuild | M&E from the highest-scored track; target dialogue extracted from the target track — from the centre and from every other channel it is panned into (left, right, surrounds, heights), and put back into the same channels. |
 | Reference-guided upmix | Uses the per-bin channel energy shares of a source that already has the output layout (e.g. 7.1) to place the better-sounding source's audio. Generic upmix only if no such source exists. |
 | Optional neural centre clean-up | Checkbox, off by default. A vocal-separation model (MDX-Net Voc FT or BS-RoFormer via `audio-separator`) is consulted only in blocks where the versions' centre channels disagree, and only as a bound on the cross-version estimate, never as a replacement. |
@@ -165,7 +166,7 @@ and `requirements-restore.txt` (optional AI backends: `audiosr==0.0.7`, `resembl
 │   ├── start.ps1 / stop.ps1     Windows: start in the background (PID in jobs/server.pid) / stop
 │   ├── start.sh / stop.sh       macOS/Linux: the same
 │   └── make_test_set.py         synthetic multi-language test film with ground truth
-├── tests/                       pytest suite (33 tests; dub_fakes.py: stand-in dubbing models)
+├── tests/                       pytest suite (44 tests; dub_fakes.py: stand-in dubbing models)
 ├── docker/                      Dockerfile.cpu, Dockerfile.gpu, compose.yaml
 ├── models/registry.yaml         optional models, sources, licences
 ├── examples/job.json            example job
@@ -330,6 +331,11 @@ Threads = physical cores. `report()` adds warnings: RAM < 8 GB; free disk < 100 
 
 ### 8.5 `audio/io.py` — decode and block I/O
 
+6.1 sources (DTS-ES: FL FR FC LFE BC SL SR, and "6.1(back)") are decoded through an FFmpeg `pan` filter into
+7.1 with the back centre at 0.7071 in both back surrounds (unnamed 7-channel audio is treated as 6.1).
+"7.1(wide)" / "7.1(wide-side)" (FLC/FRC, a label some DTS-HD 7.1 tracks carry) use that pair as the
+surround pair the layout lacks.
+
 - `decode_track(file, stream_index, out_path, channels, channel_layout, duration_s, on_progress)`:
   ```
   ffmpeg -hide_banner -nostdin -y -i FILE -map 0:STREAM -vn -sn -c:a pcm_f32le -f wav -rf64 auto
@@ -348,6 +354,10 @@ Threads = physical cores. `report()` adds warnings: RAM < 8 GB; free disk < 100 
   sidecar for a file produced by the engine (identity order).
 
 ### 8.6 `analyze.py` — source score (0–100)
+
+DTS lossy kinds (DTS, DTS-ES, DTS 96/24, DTS-HD HRA) use 192 kbps per full channel as "very good" (1509 kbps
+5.1 → 50 points, 768 kbps → 40; AC-3 640 → 50); DTS-HD HRA ×1.1 up to 55 (52 when no bitrate is reported);
+DTS Express counts as an efficient codec like E-AC-3; DTS-HD MA is lossless (60).
 
 `measure(reader, probes=24, seconds=4.0)`: take 24 excerpts of 4 s spread evenly; sum the Hann-windowed
 power spectrum of the channel mean; count samples with |x| ≥ 0.999 (clipping). From the summed spectrum (dB
@@ -674,6 +684,13 @@ timestamps are in whole milliseconds), waveform correlation ≥ 0.95 (≈ 0.97 f
 
 ### 8.11 `encode.py`
 
+**Why there is no DTS output.** FFmpeg's only DTS encoder (`dca`, experimental, `-strict -2`, at most 5.1(side))
+was measured: main channels decode well (SNR 22 dB on a noise-heavy test vs 15 dB for AC-3 640), but the LFE
+comes back 6.6–9.9 dB quieter depending on frequency (40–100 Hz) and at 80–100 Hz turns into 6–14 Hz rumble,
+so it cannot be corrected by a fixed gain. DTS-HD MA and DTS:X have no free encoder at all. The project keeps
+FFmpeg's DTS encoder only to make a DTS test input.
+
+
 Input always goes through `-af channelmap=channel_layout=<ffmpeg layout>` so FFmpeg labels the channels
 correctly without remixing.
 
@@ -699,6 +716,13 @@ Too many channels raise `ToolError(code="layout_not_supported")` with a plain-la
 Overall = fail if any fail, else warn if any warn, else pass. Each check is `{check, status, detail}`.
 
 ### 8.13 `mkvtools/` — media tools (no re-encoding)
+
+`inspect` runs ffprobe with `-probesize 50M -analyzeduration 20M` (DTS-HD MA / DTS:X extensions are only
+recognised after the first ~12 MB). `TrackInfo` also carries `profile` (decoder profile name), `spatial`
+("Atmos", "DTS:X", "DTS:X IMAX" from the profile) and `dts_x`. Readable DTS codecs come from the profile:
+"DTS-HD MA + DTS:X IMAX" / "DTS-HD MA + DTS:X" / "DTS-HD MA" → `DTS-HD MA`; then `DTS-HD HRA`, `DTS Express`,
+`DTS 96/24`, `DTS-ES`, else `DTS`. The web app shows the kind, a "lossless"/"lossy" chip and a DTS:X / Atmos
+chip (with a note that object/height data is not decoded).
 
 **`inspect(path) -> MediaInfo`** `{file, container, duration_s, tracks: [TrackInfo]}`. Always runs
 `ffprobe -v error -print_format json -show_format -show_streams`. For `.mkv/.mka/.mks/.webm` with mkvmerge
@@ -1181,11 +1205,12 @@ with sizes, up button, remembers the last folder; folder-pick mode with "Use thi
 - **Versions:** `movie_tamil.mkv` 7.1 FLAC (reference timing); `movie_hindi.mkv` 5.1 E-AC-3 192 kbps,
   250 ms late, 2.5 s cut out at 53 % of the length; `movie_english.mkv` 5.1 AC-3 448 kbps, PAL speed-up
   (resampled by 23.976/25); `movie_german.mkv` 5.1 AC-3 448 kbps, dialogue seed 4, **pitch-corrected PAL**
-  (`rubberband=tempo=25/23.976`, Tamil timing); `movie_hindi_panned.mkv`: the Hindi track with its
+  (`rubberband=tempo=25/23.976`, Tamil timing); `movie_tamil_dts.mkv`: the Tamil mix as DTS 5.1 core 1509 kbps (FFmpeg's experimental encoder);
+  `movie_hindi_panned.mkv`: the Hindi track with its
   dialogue also in the left channel from 4 s to 12 s (C 0.8, L 0.6, 50 ms ramps). Each MKV carries a black MPEG-4 video track at 23.976 fps. Also writes
   `truth_me_71.wav`, `truth_dialogue_hin.wav`, `truth.json`.
 
-Test suite (`pytest -q`, 33 tests, builds a 30 s film once per run):
+Test suite (`pytest -q`, 44 tests, builds a 30 s film once per run):
 - **units:** restoration off by default; single dialogue role; 5.1 back-surround normalisation; 7.1→5.1 fold
   gains; drift maths; `xcorr_peak` and `gcc_phat` find a known lag; shared estimate removes one-off dialogue; separation off by default; separation trigger
   (`_disagreement`); remote config (file, env, bad URL, unreachable server).
@@ -1197,6 +1222,9 @@ Test suite (`pytest -q`, 33 tests, builds a 30 s film once per run):
   restoration (restore skipped, QC pass/warn, 8-channel output, MKV with the new default track); restoration
   preview produces both A/B files; a missing AI backend skips restoration with a warning; resume reruns only
   the unfinished stage.
+- **DTS:** every FFmpeg DTS profile name → kind and DTS:X flag (and Atmos for E-AC-3/TrueHD); DTS vs AC-3
+  scores; 6.1 decoded to 7.1 with the back centre split; a fusion job with a DTS 5.1 source (scored above
+  E-AC-3 192 kbps).
 - **dub (`tests/test_dub.py`, stand-in models from `tests/dub_fakes.py`: band-split separator,
   transcript from the known lines, three Telugu candidates of different lengths, a voice that sings the
   reference's pitch for exactly the requested time; real MFCC speaker fallback):** Telugu numbers and

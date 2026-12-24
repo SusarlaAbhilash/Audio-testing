@@ -84,3 +84,55 @@ def test_remote_config_from_file(tmp_path, monkeypatch):
     with pytest.raises(RemoteError) as e:
         RemoteClient("http://127.0.0.1:9", timeout=2).health()
     assert e.value.code == "remote_unreachable"
+
+
+@pytest.mark.parametrize("profile,codec,spatial", [
+    ("DTS", "DTS", None), ("DTS-ES", "DTS-ES", None), ("DTS 96/24", "DTS 96/24", None),
+    ("DTS-HD HRA", "DTS-HD HRA", None), ("DTS-HD MA", "DTS-HD MA", None),
+    ("DTS-HD MA + DTS:X", "DTS-HD MA", "DTS:X"), ("DTS-HD MA + DTS:X IMAX", "DTS-HD MA", "DTS:X IMAX"),
+    ("DTS Express", "DTS Express", None),
+])
+def test_dts_profiles(profile, codec, spatial):
+    from fusion_engine.mkvtools.inspect import _readable_codec, _spatial
+
+    s = {"codec_name": "dts", "profile": profile}
+    assert _readable_codec(s) == codec
+    assert _spatial(s) == spatial
+    assert _spatial({"codec_name": "eac3", "profile": "Dolby Digital Plus + Dolby Atmos"}) == "Atmos"
+    assert _spatial({"codec_name": "truehd", "profile": "Dolby TrueHD + Dolby Atmos"}) == "Atmos"
+
+
+def test_dts_scores_fairly_against_ac3():
+    from fusion_engine.analyze import _codec_points
+
+    assert _codec_points("DTS-HD MA", None, 8)[0] == 60.0  # lossless
+    assert _codec_points("DTS", 1509, 6)[0] == pytest.approx(50.0)  # full-rate DTS: top lossy score
+    assert _codec_points("DTS", 768, 6)[0] == pytest.approx(40.0)  # half-rate DTS
+    assert _codec_points("AC-3", 640, 6)[0] == pytest.approx(50.0)
+    assert _codec_points("DTS", 768, 6)[0] < _codec_points("AC-3", 640, 6)[0]
+
+
+def test_dts_es_61_decodes_to_71(tmp_path):
+    """6.1 (back-centre surround) becomes 7.1 with the back centre split equally to both back surrounds."""
+    import subprocess
+
+    import soundfile as sf
+
+    from fusion_engine.audio.io import SR, decode_track
+
+    n = SR * 2
+    t = np.arange(n) / SR
+    # FFmpeg 6.1 order: FL FR FC LFE BC SL SR
+    x = np.stack([0.1 * (k + 1) * np.sin(2 * np.pi * (200 + 100 * k) * t) for k in range(7)], axis=1)
+    wav = tmp_path / "in61.wav"
+    sf.write(wav, x.astype(np.float32), SR, subtype="FLOAT")
+    src = tmp_path / "in61.flac"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-af", "channelmap=channel_layout=6.1",
+                    "-c:a", "flac", str(src)], check=True)
+    tr = decode_track(str(src), 0, str(tmp_path / "out.wav"), channels=7, channel_layout="6.1")
+    assert tr.layout == "7.1"
+    y = sf.read(tmp_path / "out.wav", dtype="float32")[0]
+    # 7.1 order: L R C LFE BL BR SL SR
+    for out_c, in_c, g in ((0, 0, 1), (1, 1, 1), (2, 2, 1), (3, 3, 1), (4, 4, 0.7071), (5, 4, 0.7071),
+                           (6, 5, 1), (7, 6, 1)):
+        assert np.allclose(y[1000:-1000, out_c], g * x[1000:-1000, in_c], atol=2e-3), out_c

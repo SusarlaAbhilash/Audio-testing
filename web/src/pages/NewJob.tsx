@@ -11,7 +11,7 @@ const LAYOUTS: { value: Layout; name: string; sub: string; note: string }[] = [
   { value: "2.0", name: "2.0", sub: "Stereo", note: "Stereo. Dialogue sits in the phantom centre between L and R." },
   { value: "5.1", name: "5.1", sub: "6 channels", note: "Dialogue in C. Surrounds and LFE taken from the best-quality track." },
   { value: "7.1", name: "7.1", sub: "8 channels", note: "Dialogue in C. Side and back placement mapped from a 7.1 reference when you add one." },
-  { value: "7.1.4", name: "7.1.4", sub: "12 channels", note: "Adds 4 height channels by upmix, for licensed Atmos encoding as stems or WAV." },
+  { value: "7.1.4", name: "7.1.4", sub: "12 channels", note: "Adds 4 height channels by upmix, for licensed Atmos or DTS:X encoding as stems or WAV." },
 ];
 
 const CODECS: { value: Codec; label: string; layouts: Layout[] }[] = [
@@ -19,7 +19,7 @@ const CODECS: { value: Codec; label: string; layouts: Layout[] }[] = [
   { value: "pcm", label: "PCM WAV, 24-bit, all channels", layouts: ["2.0", "5.1", "7.1", "7.1.4"] },
   { value: "eac3", label: "E-AC-3 (Dolby Digital Plus compatible), up to 5.1", layouts: ["2.0", "5.1"] },
   { value: "ac3", label: "AC-3 (Dolby Digital compatible), up to 5.1", layouts: ["2.0", "5.1"] },
-  { value: "stems_714", label: "12 mono stems for licensed Atmos encoding", layouts: ["7.1.4"] },
+  { value: "stems_714", label: "12 mono stems for licensed Atmos or DTS:X encoding", layouts: ["7.1.4"] },
 ];
 
 export default function NewJob({ system }: { system: Record<string, any> | null }) {
@@ -129,7 +129,7 @@ export default function NewJob({ system }: { system: Record<string, any> | null 
                           <td className="px-2.5 py-3">
                             <select aria-label="Audio track" className="field !min-h-[40px] min-w-[230px]" value={r.track}
                               onChange={(e) => setRows(rows.map((x, j) => j === i ? { ...x, track: Number(e.target.value) } : x))}>
-                              {audio.map((t) => <option key={t.id} value={t.id}>#{t.id} {t.codec}{t.atmos ? " (Atmos)" : ""} · {t.channels} ch{t.bitrate_kbps ? ` · ${Math.round(t.bitrate_kbps)} kbps` : ""}{t.language ? ` · ${t.language}` : ""}</option>)}
+                              {audio.map((t) => <option key={t.id} value={t.id}>#{t.id} {t.codec}{t.spatial ? ` + ${t.spatial}` : t.atmos ? " (Atmos)" : ""} · {t.channels} ch{t.bitrate_kbps ? ` · ${Math.round(t.bitrate_kbps)} kbps` : ""}{t.language ? ` · ${t.language}` : ""}</option>)}
                             </select>
                           </td>
                           <td className="px-2.5 py-3"><input aria-label="Language" className="field !min-h-[40px] w-24" value={r.language} placeholder="hin"

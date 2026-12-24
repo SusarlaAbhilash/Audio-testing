@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, fileName, formatTime, MediaInfo, MuxTrack } from "../api";
+import { api, fileName, formatTime, MediaInfo, MuxTrack, codecClass, SPATIAL_NOTE } from "../api";
 import { Card, FileBrowser, Icon, Notice, PageHeader, Segmented, UploadButton } from "../components/ui";
 
 type Tab = "extract" | "combine" | "delay";
@@ -132,8 +132,11 @@ export default function MediaTools({ system }: { system: Record<string, any> | n
                           onChange={(e) => setSel(e.target.checked ? [...sel, t.id] : sel.filter((x) => x !== t.id))} /></td>
                         <td className="px-2 py-2.5 text-muted">{t.id}</td>
                         <td className="px-2 py-2.5"><span className={`chip ${TYPE_STYLE[t.type] ?? ""}`}>{t.type}</span></td>
-                        <td className="px-2 py-2.5"><div>{t.codec}{t.atmos ? " · Atmos" : ""}</div><div className="mt-0.5 text-xs text-muted">
-                          {t.type === "audio" ? `${t.channels} ch${t.bitrate_kbps ? ` · ${Math.round(t.bitrate_kbps)} kbps` : ""}` : t.type === "video" ? `${t.width}×${t.height}${t.fps ? ` · ${fpsLabel(t.fps)} fps` : ""}` : t.name ?? ""}
+                        <td className="px-2 py-2.5"><div className="flex flex-wrap items-center gap-1.5">{t.codec}
+                          {t.spatial && <span className="chip !py-0 border-amber-deep text-amber" title={SPATIAL_NOTE}>{t.spatial}</span>}
+                          {t.type === "audio" && codecClass(t.codec) && <span className="chip !py-0">{codecClass(t.codec)}</span>}
+                        </div><div className="mt-0.5 text-xs text-muted">
+                          {t.type === "audio" ? `${t.channels} ch${t.channel_layout ? ` (${t.channel_layout})` : ""}${t.bitrate_kbps ? ` · ${Math.round(t.bitrate_kbps)} kbps` : ""}` : t.type === "video" ? `${t.width}×${t.height}${t.fps ? ` · ${fpsLabel(t.fps)} fps` : ""}` : t.name ?? ""}
                         </div></td>
                         <td className="px-2 py-2.5">{t.language ?? "—"}</td>
                         <td className="px-2 py-2.5 text-muted">{t.delay_ms ? `${t.delay_ms} ms` : "0 ms"}</td>

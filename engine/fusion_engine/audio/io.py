@@ -34,6 +34,7 @@ FFMPEG_LAYOUT_CHANNELS = {
     "5.1": ["FL", "FR", "FC", "LFE", "BL", "BR"],
     "5.1(side)": ["FL", "FR", "FC", "LFE", "SL", "SR"],
     "6.1": ["FL", "FR", "FC", "LFE", "BC", "SL", "SR"],
+    "6.1(back)": ["FL", "FR", "FC", "LFE", "BL", "BR", "BC"],
     "7.1": ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"],
     "7.1(wide)": ["FL", "FR", "FC", "LFE", "BL", "BR", "FLC", "FRC"],
     "7.1(wide-side)": ["FL", "FR", "FC", "LFE", "FLC", "FRC", "SL", "SR"],
@@ -58,12 +59,35 @@ class DecodedTrack:
         return cls(**json.loads(Path(path + ".json").read_text(encoding="utf-8")))
 
 
+# Layouts decoded through a pan filter into 7.1: DTS-ES / 6.1 (one back-centre surround, split equally to the
+# two back surrounds at -3 dB each, so its level and position are kept).
+PAN_TO_71 = {
+    "6.1": "pan=7.1|FL=FL|FR=FR|FC=FC|LFE=LFE|BL=0.7071*BC|BR=0.7071*BC|SL=SL|SR=SR",
+    "6.1(back)": "pan=7.1|FL=FL|FR=FR|FC=FC|LFE=LFE|BL=0.7071*BC|BR=0.7071*BC|SL=BL|SR=BR",
+}
+
+
 def _source_layout(channel_layout: str | None, channels: int) -> tuple[Layout, list[int]]:
-    names = FFMPEG_LAYOUT_CHANNELS.get((channel_layout or "").strip())
+    cl = (channel_layout or "").strip()
+    names = FFMPEG_LAYOUT_CHANNELS.get(cl)
     if names and len(names) == channels:
+        if channels == 8 and ("FLC" in names or "FRC" in names):
+            # "7.1(wide)" / "7.1(wide-side)": some DTS-HD 7.1 tracks are labelled this way. The pair beside the
+            # centre is used as the surround pair the layout is missing.
+            missing = ["SL", "SR"] if "SL" not in names else ["BL", "BR"]
+            names = [missing[0] if n == "FLC" else missing[1] if n == "FRC" else n for n in names]
         if channels in (6, 8, 2, 1, 12):
             return normalise_source_channels(names)
     return from_channel_count(channels), list(range(channels))
+
+
+def _pan_filter(channel_layout: str | None, channels: int) -> str | None:
+    cl = (channel_layout or "").strip()
+    if cl in PAN_TO_71:
+        return PAN_TO_71[cl]
+    if channels == 7:  # unnamed 7-channel audio: assume 6.1
+        return PAN_TO_71["6.1"]
+    return None
 
 
 _TIME = re.compile(r"out_time_us=(\d+)")
@@ -84,7 +108,12 @@ def decode_track(
 
     `max_seconds` decodes only the beginning (used for quick measurements such as auto-sync).
     """
-    layout, order = _source_layout(channel_layout, channels)
+    pan = _pan_filter(channel_layout, channels)
+    if pan:
+        layout, order = LAYOUTS["7.1"], list(range(8))
+    else:
+        layout, order = _source_layout(channel_layout, channels)
+    pre = f"{pan}," if pan else ""
 
     def progress(line: str) -> None:
         m = _TIME.search(line)
@@ -96,10 +125,10 @@ def decode_track(
     if max_seconds:
         base += ["-t", f"{max_seconds:.3f}"]
     try:
-        run("ffmpeg", [*base, "-af", f"aresample={SR}:resampler=soxr", out_path], on_line=progress)
+        run("ffmpeg", [*base, "-af", f"{pre}aresample={SR}:resampler=soxr", out_path], on_line=progress)
     except ToolError:
         # FFmpeg builds without soxr: use the default high-quality resampler.
-        run("ffmpeg", [*base, "-ar", str(SR), out_path], on_line=progress)
+        run("ffmpeg", [*base, *(["-af", pan] if pan else []), "-ar", str(SR), out_path], on_line=progress)
     info = sf.info(out_path)
     track = DecodedTrack(out_path, layout.name, order, int(info.frames), file, stream_index)
     track.save_meta()
